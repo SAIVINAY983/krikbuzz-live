@@ -1,0 +1,162 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum MatchStatus {
+  UPCOMING
+  LIVE
+  COMPLETED
+}
+
+enum UserRole {
+  FAN
+  ADMIN
+}
+
+enum ExtraType {
+  NONE
+  WIDE
+  NO_BALL
+  BYE
+  LEG_BYE
+}
+
+enum ModerationStatus {
+  APPROVED
+  REJECTED
+}
+
+model User {
+  id           String        @id @default(cuid())
+  name         String
+  email        String        @unique
+  passwordHash String
+  role         UserRole      @default(FAN)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  predictions  Prediction[]
+  chatMessages ChatMessage[]
+}
+
+model Match {
+  id             String         @id @default(cuid())
+  slug           String         @unique
+  title          String
+  venue          String
+  format         String
+  status         MatchStatus    @default(UPCOMING)
+  teamAName      String
+  teamAShort     String
+  teamBName      String
+  teamBShort     String
+  totalOvers     Int            @default(20)
+  currentInnings Int            @default(1)
+  startsAt       DateTime
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  innings        Innings[]
+  balls          BallDelivery[]
+  predictions    Prediction[]
+  chatMessages   ChatMessage[]
+  events         MatchEvent[]
+
+  @@index([status])
+}
+
+model Innings {
+  id            String   @id @default(cuid())
+  matchId       String
+  inningsNumber Int
+  battingTeam   String
+  bowlingTeam   String
+  runs          Int      @default(0)
+  wickets       Int      @default(0)
+  legalBalls    Int      @default(0)
+  overs         String   @default("0.0")
+  runRate       Float    @default(0)
+  targetRuns    Int?
+  isCompleted   Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  match         Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, inningsNumber])
+  @@index([matchId])
+}
+
+model BallDelivery {
+  id              String    @id @default(cuid())
+  matchId         String
+  inningsNumber   Int
+  sequence        Int
+  overNumber      Int
+  ballNumber      Int
+  batterRuns      Int       @default(0)
+  extraRuns       Int       @default(0)
+  extraType       ExtraType @default(NONE)
+  isWicket        Boolean   @default(false)
+  wicketType      String?
+  dismissedPlayer String?
+  totalRuns       Int
+  isLegalDelivery Boolean
+  batterName      String
+  bowlerName      String
+  commentary      String
+  createdAt       DateTime  @default(now())
+  match           Match     @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, sequence])
+  @@index([matchId, sequence])
+  @@index([matchId, inningsNumber])
+}
+
+model Prediction {
+  id            String    @id @default(cuid())
+  userId        String
+  matchId       String
+  inningsNumber Int
+  overNumber    Int
+  bucket        String
+  points        Int?
+  scoredAt      DateTime?
+  createdAt     DateTime  @default(now())
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  match         Match     @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, matchId, inningsNumber, overNumber])
+  @@index([matchId, inningsNumber, overNumber])
+  @@index([matchId, userId])
+  @@index([userId])
+}
+
+model ChatMessage {
+  id               String           @id @default(cuid())
+  matchId          String
+  userId           String
+  text             String
+  moderationStatus ModerationStatus @default(APPROVED)
+  createdAt        DateTime         @default(now())
+  match            Match            @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  user             User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([matchId, createdAt])
+  @@index([userId, createdAt])
+}
+
+model MatchEvent {
+  id        String   @id @default(cuid())
+  matchId   String
+  sequence  Int
+  type      String
+  payload   Json
+  createdAt DateTime @default(now())
+  match     Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, sequence])
+  @@index([matchId, sequence])
+}

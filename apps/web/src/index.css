@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  body {
+    background-color: #040914;
+    background-image:
+      radial-gradient(ellipse 80% 45% at 50% -10%, rgba(16, 185, 129, 0.16), transparent 70%),
+      radial-gradient(ellipse 60% 35% at 85% 0%, rgba(56, 189, 248, 0.08), transparent 65%);
+    min-height: 100vh;
+  }
+}
