@@ -9,6 +9,10 @@ import { prisma } from "../lib/prisma.js";
 import { runSerializedForMatch } from "../utils/match-lock.js";
 import { matchWsHub } from "../ws/match-ws-hub.js";
 import {
+  recoverPendingCommentaryJobs,
+  triggerAsyncBallCommentary,
+} from "./commentary.service.js";
+import {
   applyDeliveryToInningsState,
   generateRealisticDeliveryOutcome,
 } from "./cricket-engine.js";
@@ -52,6 +56,10 @@ export function toBallDeliveryDto(ball: BallDelivery): BallDeliveryDto {
     batterName: ball.batterName,
     bowlerName: ball.bowlerName,
     commentary: ball.commentary,
+    aiCommentary: ball.aiCommentary,
+    commentaryStatus: ball.commentaryStatus,
+    commentarySource: ball.commentarySource,
+    commentaryError: ball.commentaryError,
     createdAt: ball.createdAt.toISOString(),
   };
 }
@@ -329,6 +337,8 @@ export async function recordAndBroadcastNextDelivery(
 
   // Broadcast ONLY after DB transaction commits successfully.
   matchWsHub.broadcastBall(matchId, result);
+  // Trigger AI commentary asynchronously without blocking live ball delivery.
+  triggerAsyncBallCommentary(result.ball, result.innings);
   return result;
 }
 
@@ -340,6 +350,9 @@ export class LiveMatchSimulator {
     if (this.timer) return;
 
     await ensureDemoMatch();
+    await recoverPendingCommentaryJobs().catch((err) => {
+      console.error("Failed to recover pending commentary jobs:", err);
+    });
 
     this.timer = setInterval(() => {
       if (this.isTickRunning) return;

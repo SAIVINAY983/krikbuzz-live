@@ -142,7 +142,11 @@ export function AuthBar({ user, onAuthenticated, onLogout }: AuthBarProps) {
                   ? "Create Fan Account"
                   : "Sign In"}
             </button>
-            {error && <span className="text-xs text-rose-400">{error}</span>}
+            {error && (
+              <span role="alert" className="text-xs text-rose-400">
+                {error}
+              </span>
+            )}
           </div>
         </form>
       )}

@@ -51,7 +51,7 @@ export class GeminiModerationProvider implements ModerationProvider {
             responseMimeType: "application/json",
           },
         }),
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(25000),
       });
     } catch {
       throw new AppError(

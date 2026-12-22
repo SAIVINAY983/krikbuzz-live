@@ -208,15 +208,22 @@ const mockPrisma = {
       ballsList.push(ball);
       return ball;
     }),
+    findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
+      return ballsList.find((b) => b.id === where.id) ?? null;
+    }),
+    updateMany: vi.fn(async () => ({ count: 0 })),
     findMany: vi.fn(
       async ({
         where,
+        take,
       }: {
         where: { matchId: string; sequence: { gt: number } };
+        take?: number;
       }) => {
-        return ballsList
+        const sorted = ballsList
           .filter((b) => b.matchId === where.matchId && b.sequence > where.sequence.gt)
           .sort((a, b) => a.sequence - b.sequence);
+        return take !== undefined ? sorted.slice(0, take) : sorted;
       },
     ),
   },
@@ -386,5 +393,40 @@ describe("Live Cricket Engine, REST APIs, and WebSocket Delivery", () => {
     const msgs = await collectWsMessages(ws, 1);
     expect(msgs[0]?.type).toBe("error");
     expect(msgs[0]?.payload.code).toBe("MATCH_NOT_FOUND");
+  });
+
+  it("replays >250 missed balls across multiple paginated DB batches in sequence order", async () => {
+    const now = new Date();
+    for (let s = 1; s <= 260; s++) {
+      ballsList.push({
+        id: `batch_ball_${s}`,
+        matchId: "demo",
+        inningsNumber: 1,
+        sequence: s,
+        overNumber: Math.floor((s - 1) / 6),
+        ballNumber: ((s - 1) % 6) + 1,
+        batterRuns: 1,
+        extraRuns: 0,
+        extraType: "NONE",
+        isWicket: false,
+        wicketType: null,
+        dismissedPlayer: null,
+        totalRuns: 1,
+        isLegalDelivery: true,
+        batterName: "R. Sharma",
+        bowlerName: "M. Starc",
+        commentary: "1 run",
+        createdAt: now,
+      });
+    }
+
+    const ws = new WebSocket(`${baseWsUrl}/ws?matchId=demo&since=0`);
+    const msgs = await collectWsMessages(ws, 261, 5000);
+    expect(msgs[0]?.type).toBe("connection.ack");
+    const ballSeqs = msgs.slice(1).map((m) => m.seq);
+    expect(ballSeqs).toHaveLength(260);
+    expect(ballSeqs[0]).toBe(1);
+    expect(ballSeqs[259]).toBe(260);
+    ws.close();
   });
 });

@@ -100,23 +100,37 @@ export async function submitPrediction(
                 "OVER_LOCKED",
               );
             }
-          }
 
-          const firstBallInOver = await tx.ballDelivery.findFirst({
-            where: {
-              matchId,
-              inningsNumber: input.innings,
-              overNumber: input.over,
-            },
-            select: { id: true },
-          });
+            if (input.over === currentOver) {
+              if (currentInnings.legalBalls % 6 > 0) {
+                throw new AppError(
+                  `Predictions for over ${input.over} are locked because the over has already started`,
+                  409,
+                  "OVER_LOCKED",
+                );
+              }
 
-          if (firstBallInOver) {
-            throw new AppError(
-              `Predictions for over ${input.over} are locked because the over has already started`,
-              409,
-              "OVER_LOCKED",
-            );
+              const latestBall = await tx.ballDelivery.findFirst({
+                where: {
+                  matchId,
+                  inningsNumber: input.innings,
+                },
+                orderBy: { sequence: "desc" },
+                select: { overNumber: true, isLegalDelivery: true },
+              });
+
+              if (
+                latestBall &&
+                latestBall.overNumber === currentOver &&
+                !latestBall.isLegalDelivery
+              ) {
+                throw new AppError(
+                  `Predictions for over ${input.over} are locked because the over has already started`,
+                  409,
+                  "OVER_LOCKED",
+                );
+              }
+            }
           }
         }
 

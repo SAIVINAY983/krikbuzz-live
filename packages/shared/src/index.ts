@@ -118,6 +118,12 @@ export interface MatchSummaryDto {
   innings: InningsDto[];
 }
 
+export const commentaryStatusSchema = z.enum(["PENDING", "COMPLETED", "FAILED"]);
+export type CommentaryStatus = z.infer<typeof commentaryStatusSchema>;
+
+export const commentarySourceSchema = z.enum(["AI", "FALLBACK"]);
+export type CommentarySource = z.infer<typeof commentarySourceSchema>;
+
 export interface BallDeliveryDto {
   id: string;
   matchId: string;
@@ -136,6 +142,10 @@ export interface BallDeliveryDto {
   batterName: string;
   bowlerName: string;
   commentary: string;
+  aiCommentary: string | null;
+  commentaryStatus: CommentaryStatus;
+  commentarySource: CommentarySource | null;
+  commentaryError: string | null;
   createdAt: string;
 }
 
@@ -215,4 +225,68 @@ export interface WsChatMessage {
   payload: {
     message: ChatMessageDto;
   };
+}
+
+export interface CommentaryBroadcastPayload {
+  ballId: string;
+  seq: number;
+  overNumber: number;
+  ballNumber: number;
+  commentary: string | null;
+  status: CommentaryStatus;
+  source: CommentarySource | null;
+  error?: string | null;
+}
+
+export interface WsCommentaryMessage {
+  type: "commentary";
+  matchId: string;
+  seq: number;
+  timestamp: string;
+  payload: CommentaryBroadcastPayload;
+}
+
+export const ASK_QUESTION_MAX_LENGTH = 300;
+
+export const askMatchSchema = z.object({
+  question: z
+    .string()
+    .trim()
+    .min(3, "Question must be at least 3 characters")
+    .max(
+      ASK_QUESTION_MAX_LENGTH,
+      `Question cannot exceed ${ASK_QUESTION_MAX_LENGTH} characters`,
+    ),
+});
+
+export type AskMatchInput = z.infer<typeof askMatchSchema>;
+
+export interface AskMatchResponse {
+  answer: string;
+}
+
+export const inningsSummaryStatusSchema = z.enum([
+  "COMPLETED",
+  "IN_PROGRESS",
+  "INSUFFICIENT_DATA",
+]);
+export type InningsSummaryStatus = z.infer<typeof inningsSummaryStatusSchema>;
+
+export interface InningsSummaryDto {
+  matchId: string;
+  inningsNumber: number;
+  status: InningsSummaryStatus;
+  source: CommentarySource;
+  battingTeam: string;
+  bowlingTeam: string;
+  score: {
+    runs: number;
+    wickets: number;
+    overs: string;
+    runRate: number;
+  };
+  headline: string;
+  highlights: string[];
+  topBatter: { name: string; runs: number; ballsFaced: number } | null;
+  topBowler: { name: string; wickets: number; runsConceded: number } | null;
 }

@@ -57,7 +57,7 @@ export async function submitChatMessage(
     throw new AppError(`Match '${matchId}' not found`, 404, "MATCH_NOT_FOUND");
   }
 
-  const rateLimit = chatRateLimiter.consume(userId);
+  const rateLimit = await chatRateLimiter.consume(userId);
   if (!rateLimit.allowed) {
     throw new AppError(
       `Rate limit exceeded. Try again in ${rateLimit.retryAfterSeconds}s.`,

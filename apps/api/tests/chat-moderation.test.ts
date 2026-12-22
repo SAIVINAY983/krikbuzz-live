@@ -274,13 +274,13 @@ describe("Real-Time Fan Chat & AI Moderation", () => {
     expect(sixth.body.error.code).toBe("RATE_LIMIT_EXCEEDED");
 
     // Verify sliding window resets cleanly after 10 seconds
-    const limiter = new SlidingWindowRateLimiter(5, 10_000);
+    const limiter = new SlidingWindowRateLimiter(5, 10_000, "test");
     const t0 = 1_000_000;
     for (let i = 0; i < 5; i++) {
-      expect(limiter.consume("u1", t0 + i * 100).allowed).toBe(true);
+      expect((await limiter.consume("u1", t0 + i * 100)).allowed).toBe(true);
     }
-    expect(limiter.consume("u1", t0 + 1000).allowed).toBe(false);
-    expect(limiter.consume("u1", t0 + 10_001).allowed).toBe(true);
+    expect((await limiter.consume("u1", t0 + 1000)).allowed).toBe(false);
+    expect((await limiter.consume("u1", t0 + 10_001)).allowed).toBe(true);
   });
 
   it("rejects abusive messages with 422 without saving or broadcasting, and broadcasts approved messages via WebSocket alongside ball events", async () => {

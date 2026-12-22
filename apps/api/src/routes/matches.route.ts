@@ -1,4 +1,5 @@
 import {
+  askMatchSchema,
   ballsQuerySchema,
   createChatMessageSchema,
   createPredictionSchema,
@@ -7,10 +8,12 @@ import { Router } from "express";
 import { z } from "zod";
 import { AppError } from "../errors/app-error.js";
 import { authenticateJwt, requireRole } from "../middleware/auth.middleware.js";
+import { askTheMatch } from "../services/ask-match.service.js";
 import {
   listMatchChatMessages,
   submitChatMessage,
 } from "../services/chat.service.js";
+import { getInningsSummary } from "../services/innings-summary.service.js";
 import {
   getMatchBallsSince,
   listMatches,
@@ -132,6 +135,40 @@ matchesRouter.post(
     }
   },
 );
+
+matchesRouter.post(
+  "/:id/ask",
+  authenticateJwt,
+  requireRole("FAN"),
+  async (req, res, next) => {
+    try {
+      const { id } = matchIdParamSchema.parse(req.params);
+      const { question } = askMatchSchema.parse(req.body);
+      if (!req.user) {
+        throw new AppError("Authentication required", 401, "UNAUTHORIZED");
+      }
+      const result = await askTheMatch(req.user.id, id, question);
+      res.status(200).json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+const summaryQuerySchema = z.object({
+  innings: z.coerce.number().int().min(1).max(2).optional(),
+});
+
+matchesRouter.get("/:id/summary", async (req, res, next) => {
+  try {
+    const { id } = matchIdParamSchema.parse(req.params);
+    const { innings } = summaryQuerySchema.parse(req.query);
+    const summary = await getInningsSummary(id, innings);
+    res.status(200).json({ summary });
+  } catch (err) {
+    next(err);
+  }
+});
 
 matchesRouter.post(
   "/:id/simulate",

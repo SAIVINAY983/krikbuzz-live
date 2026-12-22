@@ -2,19 +2,24 @@ import type {
   BallBroadcastPayload,
   BallDeliveryDto,
   ChatMessageDto,
+  InningsSummaryDto,
   LeaderboardEntryDto,
   MatchSummaryDto,
   NavSection,
   PredictionDto,
   PublicUser,
   WsChatMessage,
+  WsCommentaryMessage,
   WsServerMessage,
 } from "@krikbuzz/shared";
-import { Radio } from "lucide-react";
+import { Radio, WifiOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AiCommentaryPanel } from "./components/AiCommentaryPanel";
+import { AskMatchPanel } from "./components/AskMatchPanel";
 import { AuthBar } from "./components/AuthBar";
 import { FanZoneChat } from "./components/FanZoneChat";
 import { Header, type ApiStatus } from "./components/Header";
+import { InningsSummaryPanel } from "./components/InningsSummaryPanel";
 import { LeaderboardPanel } from "./components/LeaderboardPanel";
 import { PredictionPanel } from "./components/PredictionPanel";
 import { EmptyState, ErrorState, LoadingState } from "./components/StateViews";
@@ -22,6 +27,7 @@ import {
   buildMatchWsUrl,
   fetchApiHealth,
   fetchChatMessages,
+  fetchInningsSummary,
   fetchLeaderboard,
   fetchMatchBalls,
   fetchMatches,
@@ -56,10 +62,18 @@ export function App() {
   const [recentBalls, setRecentBalls] = useState<BallDeliveryDto[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessageDto[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
+  const [wsReconnectNonce, setWsReconnectNonce] = useState(0);
   const [myPredictions, setMyPredictions] = useState<PredictionDto[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntryDto[]>([]);
   const [leaderboardLoading, setLeaderboardLoading] = useState(false);
   const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
+  const [inningsSummary, setInningsSummary] = useState<InningsSummaryDto | null>(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+
+  const lastSeqRef = useRef(0);
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
 
   const refreshLeaderboard = useCallback(async (matchId: string) => {
     setLeaderboardLoading(true);
@@ -85,6 +99,21 @@ export function App() {
     }
   }, []);
 
+  const refreshInningsSummary = useCallback(async (matchId: string) => {
+    setSummaryLoading(true);
+    setSummaryError(null);
+    try {
+      const summary = await fetchInningsSummary(matchId);
+      setInningsSummary(summary);
+    } catch (err) {
+      setSummaryError(
+        err instanceof Error ? err.message : "Failed to load innings summary",
+      );
+    } finally {
+      setSummaryLoading(false);
+    }
+  }, []);
+
   const initializeMatchCentre = useCallback(
     async (signal?: AbortSignal) => {
       setApiStatus("loading");
@@ -100,18 +129,22 @@ export function App() {
 
         const matches = await fetchMatches(signal);
         const demo = matches.find((m) => m.id === "demo") ?? matches[0] ?? null;
-        setDemoMatch(demo);
 
         if (demo) {
-          const [balls, entries, messages] = await Promise.all([
+          const [balls, entries, messages, summary] = await Promise.all([
             fetchMatchBalls(demo.id, 0, signal),
             fetchLeaderboard(demo.id, signal),
             fetchChatMessages(demo.id, signal),
+            fetchInningsSummary(demo.id, undefined, signal).catch(() => null),
           ]);
+          lastSeqRef.current =
+            balls.length > 0 ? balls[balls.length - 1]!.sequence : 0;
           setRecentBalls(balls.slice(-18));
           setLeaderboard(entries);
           setChatMessages(messages);
+          setInningsSummary(summary);
         }
+        setDemoMatch(demo);
       } catch (err) {
         if (signal?.aborted) return;
         setApiStatus("error");
@@ -141,70 +174,118 @@ export function App() {
 
   useEffect(() => {
     if (!demoMatch || apiStatus !== "online") return;
-    const lastSeq =
-      recentBalls.length > 0 ? recentBalls[recentBalls.length - 1]!.sequence : 0;
-    const ws = new WebSocket(buildMatchWsUrl(demoMatch.id, lastSeq));
+    let disposed = false;
+    let reconnectTimer: number | undefined;
+    let activeWs: WebSocket | null = null;
+    let attempt = 0;
 
-    ws.onopen = () => setWsConnected(true);
-    ws.onclose = () => setWsConnected(false);
-    ws.onerror = () => setWsConnected(false);
+    const connect = () => {
+      if (disposed) return;
+      const ws = new WebSocket(buildMatchWsUrl(demoMatch.id, lastSeqRef.current));
+      activeWs = ws;
 
-    ws.onmessage = (event) => {
-      try {
-        const raw = JSON.parse(String(event.data)) as
-          | WsServerMessage<BallBroadcastPayload>
-          | WsChatMessage;
+      ws.onopen = () => {
+        if (disposed) return;
+        attempt = 0;
+        setWsConnected(true);
+      };
 
-        if (raw.type === "chat" && raw.payload && "message" in raw.payload) {
-          const chatMsg = raw.payload.message;
-          setChatMessages((prev) => {
-            if (prev.some((m) => m.id === chatMsg.id)) return prev;
-            return [...prev, chatMsg].slice(-50);
-          });
-          return;
-        }
+      ws.onclose = () => {
+        if (disposed) return;
+        setWsConnected(false);
+        const delayMs = Math.min(8000, 1000 * Math.pow(2, attempt));
+        attempt += 1;
+        reconnectTimer = window.setTimeout(connect, delayMs);
+      };
 
-        const msg = raw as WsServerMessage<BallBroadcastPayload>;
-        if (msg.type === "ball" && msg.payload?.ball) {
-          const { ball, innings } = msg.payload;
-          setRecentBalls((prev) => {
-            if (prev.some((b) => b.sequence === ball.sequence)) return prev;
-            return [...prev, ball].slice(-18);
-          });
-          if (innings) {
-            setDemoMatch((prev) => {
-              if (!prev) return prev;
-              const updatedInnings = prev.innings.some(
-                (i) => i.inningsNumber === innings.inningsNumber,
-              )
-                ? prev.innings.map((i) =>
-                    i.inningsNumber === innings.inningsNumber ? innings : i,
-                  )
-                : [...prev.innings, innings];
-              return {
-                ...prev,
-                currentInnings: innings.inningsNumber,
-                innings: updatedInnings,
-              };
+      ws.onerror = () => {
+        if (disposed) return;
+        setWsConnected(false);
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const raw = JSON.parse(String(event.data)) as
+            | WsServerMessage<BallBroadcastPayload>
+            | WsChatMessage
+            | WsCommentaryMessage;
+
+          if (raw.type === "commentary" && raw.payload && "ballId" in raw.payload) {
+            const comm = raw.payload;
+            setRecentBalls((prev) =>
+              prev.map((b) =>
+                b.id === comm.ballId || b.sequence === comm.seq
+                  ? {
+                      ...b,
+                      aiCommentary: comm.commentary,
+                      commentaryStatus: comm.status,
+                      commentarySource: comm.source,
+                      commentaryError: comm.error ?? null,
+                    }
+                  : b,
+              ),
+            );
+            return;
+          }
+
+          if (raw.type === "chat" && raw.payload && "message" in raw.payload) {
+            const chatMsg = raw.payload.message;
+            setChatMessages((prev) => {
+              if (prev.some((m) => m.id === chatMsg.id)) return prev;
+              return [...prev, chatMsg].slice(-50);
             });
+            return;
+          }
 
-            if (ball.isLegalDelivery && innings.legalBalls % 6 === 0) {
-              void refreshLeaderboard(demoMatch.id);
-              if (token) {
-                void refreshMyPredictions(demoMatch.id, token);
+          const msg = raw as WsServerMessage<BallBroadcastPayload>;
+          if (msg.type === "ball" && msg.payload?.ball) {
+            const { ball, innings } = msg.payload;
+            lastSeqRef.current = Math.max(lastSeqRef.current, ball.sequence);
+            setRecentBalls((prev) => {
+              if (prev.some((b) => b.sequence === ball.sequence)) return prev;
+              return [...prev, ball].slice(-18);
+            });
+            if (innings) {
+              setDemoMatch((prev) => {
+                if (!prev) return prev;
+                const updatedInnings = prev.innings.some(
+                  (i) => i.inningsNumber === innings.inningsNumber,
+                )
+                  ? prev.innings.map((i) =>
+                      i.inningsNumber === innings.inningsNumber ? innings : i,
+                    )
+                  : [...prev.innings, innings];
+                return {
+                  ...prev,
+                  currentInnings: innings.inningsNumber,
+                  innings: updatedInnings,
+                };
+              });
+
+              if (ball.isLegalDelivery && innings.legalBalls % 6 === 0) {
+                void refreshLeaderboard(demoMatch.id);
+                if (tokenRef.current) {
+                  void refreshMyPredictions(demoMatch.id, tokenRef.current);
+                }
               }
             }
           }
+        } catch {
+          // Ignore malformed WS frames
         }
-      } catch {
-        // Ignore malformed WS frames
-      }
+      };
     };
 
+    connect();
+
     return () => {
-      ws.close();
+      disposed = true;
+      if (reconnectTimer !== undefined) {
+        window.clearTimeout(reconnectTimer);
+      }
+      activeWs?.close();
     };
-  }, [demoMatch?.id, apiStatus, token, refreshLeaderboard, refreshMyPredictions]);
+  }, [demoMatch?.id, apiStatus, wsReconnectNonce, refreshLeaderboard, refreshMyPredictions]);
 
   function handleAuthenticated(newToken: string, newUser: PublicUser) {
     localStorage.setItem(TOKEN_STORAGE_KEY, newToken);
@@ -259,7 +340,26 @@ export function App() {
 
         {apiStatus === "online" && demoMatch && (
           <>
-            <section className="rounded-2xl border border-slate-800/90 bg-gradient-to-br from-slate-900/95 via-slate-900/80 to-emerald-950/30 p-5 shadow-xl sm:p-6">
+            {!wsConnected && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200"
+              >
+                <div className="flex items-center gap-2">
+                  <WifiOff className="h-4 w-4 shrink-0 text-amber-400" />
+                  <span>Live WebSocket disconnected. Reconnecting automatically...</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setWsReconnectNonce((n) => n + 1)}
+                  className="rounded-lg border border-amber-400/30 bg-amber-500/15 px-3 py-1 font-medium text-amber-100 transition hover:bg-amber-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                >
+                  Reconnect now
+                </button>
+              </div>
+            )}
+            <section className="rounded-2xl border border-slate-800/90 bg-gradient-to-br from-slate-900/95 via-slate-900/80 to-emerald-950/30 p-4 shadow-xl sm:p-6">
               <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-300">
@@ -307,11 +407,11 @@ export function App() {
                           key={ball.id}
                           className="flex items-center justify-between gap-3 rounded-lg bg-slate-950/60 px-3 py-2 text-xs"
                         >
-                          <div className="flex items-center gap-2.5">
-                            <span className="font-mono font-semibold text-emerald-300">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span className="shrink-0 font-mono font-semibold text-emerald-300">
                               {ball.overNumber}.{ball.ballNumber}
                             </span>
-                            <span className="text-slate-200">{ball.commentary}</span>
+                            <span className="break-words text-slate-200">{ball.commentary}</span>
                           </div>
                           <span
                             className={`shrink-0 rounded px-2 py-0.5 font-mono font-bold ${
@@ -356,6 +456,21 @@ export function App() {
                 />
               )}
             </div>
+
+            {activeSection === "live" && (
+              <>
+                <div className="grid gap-6 lg:grid-cols-2">
+                  <AiCommentaryPanel recentBalls={recentBalls} />
+                  <AskMatchPanel matchId={demoMatch.id} token={token} user={user} />
+                </div>
+                <InningsSummaryPanel
+                  summary={inningsSummary}
+                  loading={summaryLoading}
+                  error={summaryError}
+                  onRefresh={() => void refreshInningsSummary(demoMatch.id)}
+                />
+              </>
+            )}
 
             {activeSection === "fan-zone" && (
               <FanZoneChat

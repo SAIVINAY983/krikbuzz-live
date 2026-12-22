@@ -112,17 +112,21 @@ const mockPrisma = {
     findFirst: vi.fn(
       async ({
         where,
+        orderBy,
       }: {
-        where: { matchId: string; inningsNumber: number; overNumber: number };
+        where: { matchId: string; inningsNumber: number; overNumber?: number };
+        orderBy?: { sequence?: "asc" | "desc" };
       }) => {
-        return (
-          ballsList.find(
-            (b) =>
-              b.matchId === where.matchId &&
-              b.inningsNumber === where.inningsNumber &&
-              b.overNumber === where.overNumber,
-          ) ?? null
+        const filtered = ballsList.filter(
+          (b) =>
+            b.matchId === where.matchId &&
+            b.inningsNumber === where.inningsNumber &&
+            (where.overNumber === undefined || b.overNumber === where.overNumber),
         );
+        if (orderBy?.sequence === "desc") {
+          filtered.sort((a, b) => b.sequence - a.sequence);
+        }
+        return filtered[0] ?? null;
       },
     ),
     findMany: vi.fn(

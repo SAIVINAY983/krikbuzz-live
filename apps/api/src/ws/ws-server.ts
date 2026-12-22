@@ -11,6 +11,8 @@ export interface MatchWebSocketContext {
   since: number;
 }
 
+const REPLAY_BATCH_SIZE = 250;
+
 export function createWebSocketServer(httpServer: Server): WebSocketServer {
   const wss = new WebSocketServer({ noServer: true });
 
@@ -107,36 +109,52 @@ export function createWebSocketServer(httpServer: Server): WebSocketServer {
             });
           }
 
-          const missedBalls = await prisma.ballDelivery.findMany({
-            where: {
-              matchId: context.matchId,
-              sequence: { gt: context.since },
-            },
-            orderBy: { sequence: "asc" },
-          });
-
-          let lastReplayedSeq = context.since;
-          for (const ball of missedBalls) {
-            const ballDto = toBallDeliveryDto(ball);
-            const inningsDto = inningsByNumber.get(ball.inningsNumber);
-            const sent = matchWsHub.sendToClient(client, {
-              type: "ball",
-              matchId: context.matchId,
-              seq: ballDto.sequence,
-              timestamp: ballDto.createdAt,
-              payload: {
-                ball: ballDto,
-                innings: inningsDto,
-              },
-            });
-            if (!sent) {
+          let cursorSeq = context.since;
+          while (true) {
+            if (ws.readyState !== WebSocket.OPEN) {
               matchWsHub.removeClient(client);
               return;
             }
-            lastReplayedSeq = ballDto.sequence;
+
+            const batch = await prisma.ballDelivery.findMany({
+              where: {
+                matchId: context.matchId,
+                sequence: { gt: cursorSeq },
+              },
+              orderBy: { sequence: "asc" },
+              take: REPLAY_BATCH_SIZE,
+            });
+
+            if (batch.length === 0) {
+              break;
+            }
+
+            for (const ball of batch) {
+              const ballDto = toBallDeliveryDto(ball);
+              const inningsDto = inningsByNumber.get(ball.inningsNumber);
+              const sent = matchWsHub.sendToClient(client, {
+                type: "ball",
+                matchId: context.matchId,
+                seq: ballDto.sequence,
+                timestamp: ballDto.createdAt,
+                payload: {
+                  ball: ballDto,
+                  innings: inningsDto,
+                },
+              });
+              if (!sent) {
+                matchWsHub.removeClient(client);
+                return;
+              }
+              cursorSeq = ballDto.sequence;
+            }
+
+            if (batch.length < REPLAY_BATCH_SIZE) {
+              break;
+            }
           }
 
-          matchWsHub.finishReplay(client, lastReplayedSeq);
+          matchWsHub.finishReplay(client, cursorSeq);
         } catch (err) {
           console.error(`WebSocket replay failed for match ${context.matchId}:`, err);
           matchWsHub.removeClient(client);

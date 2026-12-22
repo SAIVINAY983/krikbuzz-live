@@ -1,11 +1,13 @@
 import {
   healthResponseSchema,
   type ApiErrorResponse,
+  type AskMatchResponse,
   type AuthResponse,
   type BallDeliveryDto,
   type ChatMessageDto,
   type CreatePredictionInput,
   type HealthResponse,
+  type InningsSummaryDto,
   type LeaderboardEntryDto,
   type LoginInput,
   type MatchSummaryDto,
@@ -170,4 +172,32 @@ export async function sendChatMessage(
     },
   );
   return data.message;
+}
+
+export async function askMatchQuestion(
+  matchId: string,
+  token: string,
+  question: string,
+): Promise<AskMatchResponse> {
+  return requestJson<AskMatchResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/ask`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ question }),
+    },
+  );
+}
+
+export async function fetchInningsSummary(
+  matchId: string,
+  innings?: number,
+  signal?: AbortSignal,
+): Promise<InningsSummaryDto> {
+  const query = innings !== undefined ? `?innings=${innings}` : "";
+  const data = await requestJson<{ summary: InningsSummaryDto }>(
+    `/api/matches/${encodeURIComponent(matchId)}/summary${query}`,
+    { method: "GET", signal },
+  );
+  return data.summary;
 }
