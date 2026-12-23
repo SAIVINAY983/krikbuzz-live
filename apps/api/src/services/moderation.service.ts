@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { env } from "../config/env.js";
 import { AppError } from "../errors/app-error.js";
+import { aiOrchestrator } from "./ai/ai-orchestrator.js";
+import { AiProviderError } from "./ai/ai-provider.types.js";
 
 export interface ModerationDecision {
   allowed: boolean;
@@ -11,26 +13,24 @@ export interface ModerationProvider {
   moderate(text: string): Promise<ModerationDecision>;
 }
 
-const geminiDecisionSchema = z.object({
+const moderationDecisionSchema = z.object({
   allowed: z.boolean(),
   reason: z.string().optional(),
 });
 
-export class GeminiModerationProvider implements ModerationProvider {
+function extractJsonString(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  const candidate = fenced?.[1]?.trim() ?? trimmed;
+  if (candidate.startsWith("{")) {
+    return candidate;
+  }
+  const objMatch = candidate.match(/\{[\s\S]*\}/);
+  return objMatch?.[0]?.trim() ?? candidate;
+}
+
+export class OrchestratedModerationProvider implements ModerationProvider {
   public async moderate(text: string): Promise<ModerationDecision> {
-    const apiKey = env.GEMINI_API_KEY;
-    if (!apiKey) {
-      throw new AppError(
-        "AI moderation service is not configured (GEMINI_API_KEY is missing)",
-        503,
-        "MODERATION_UNAVAILABLE",
-      );
-    }
-
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      env.GEMINI_MODEL,
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
     const prompt = [
       "You are a strict content moderation classifier for a live cricket fan chat.",
       "Reject messages that contain abusive language, hate speech, harassment, threats, slurs, or severely inappropriate content.",
@@ -39,21 +39,30 @@ export class GeminiModerationProvider implements ModerationProvider {
       `Message: ${JSON.stringify(text)}`,
     ].join("\n");
 
-    let response: Response;
+    let rawText: string;
     try {
-      response = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0,
-            responseMimeType: "application/json",
-          },
-        }),
-        signal: AbortSignal.timeout(25000),
+      const result = await aiOrchestrator.generateText({
+        prompt,
+        temperature: 0,
+        jsonMode: true,
+        timeoutMs: env.AI_REQUEST_TIMEOUT_MS,
       });
-    } catch {
+      rawText = result.text;
+    } catch (err) {
+      if (err instanceof AiProviderError) {
+        if (err.category === "CONFIG_ERROR") {
+          throw new AppError(
+            "AI moderation service is not configured",
+            503,
+            "MODERATION_UNAVAILABLE",
+          );
+        }
+        throw new AppError(
+          err.message,
+          502,
+          "MODERATION_PROVIDER_ERROR",
+        );
+      }
       throw new AppError(
         "AI moderation provider request failed",
         502,
@@ -61,26 +70,10 @@ export class GeminiModerationProvider implements ModerationProvider {
       );
     }
 
-    if (!response.ok) {
-      throw new AppError(
-        `AI moderation provider returned status ${response.status}`,
-        502,
-        "MODERATION_PROVIDER_ERROR",
-      );
-    }
-
     try {
-      const rawJson = (await response.json()) as {
-        candidates?: Array<{
-          content?: { parts?: Array<{ text?: string }> };
-        }>;
-      };
-      const rawText = rawJson.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!rawText) {
-        throw new Error("Empty moderation response");
-      }
-      const parsed = geminiDecisionSchema.parse(JSON.parse(rawText));
-      return parsed;
+      return moderationDecisionSchema.parse(
+        JSON.parse(extractJsonString(rawText)),
+      );
     } catch {
       throw new AppError(
         "AI moderation provider returned an invalid response",
@@ -91,14 +84,14 @@ export class GeminiModerationProvider implements ModerationProvider {
   }
 }
 
-let activeProvider: ModerationProvider = new GeminiModerationProvider();
+let activeProvider: ModerationProvider = new OrchestratedModerationProvider();
 
 export function setModerationProvider(provider: ModerationProvider): void {
   activeProvider = provider;
 }
 
 export function resetModerationProvider(): void {
-  activeProvider = new GeminiModerationProvider();
+  activeProvider = new OrchestratedModerationProvider();
 }
 
 export async function moderateChatMessage(text: string): Promise<ModerationDecision> {

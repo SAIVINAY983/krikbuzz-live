@@ -3,6 +3,7 @@ import { z } from "zod";
 import { env } from "../config/env.js";
 import { AppError } from "../errors/app-error.js";
 import { prisma } from "../lib/prisma.js";
+import { aiOrchestrator } from "./ai/ai-orchestrator.js";
 
 export interface InningsSummaryFacts {
   matchId: string;
@@ -33,19 +34,16 @@ const geminiSummarySchema = z.object({
   highlights: z.array(z.string().trim().min(1)).length(3),
 });
 
-export class GeminiInningsSummaryProvider implements InningsSummaryProvider {
+function extractJsonString(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return fenced?.[1]?.trim() ?? trimmed;
+}
+
+export class OrchestratedInningsSummaryProvider implements InningsSummaryProvider {
   public async summarize(
     facts: InningsSummaryFacts,
   ): Promise<{ headline: string; highlights: [string, string, string] }> {
-    const apiKey = env.GEMINI_API_KEY;
-    if (!apiKey) {
-      throw new Error("GEMINI_API_KEY not configured");
-    }
-
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      env.GEMINI_MODEL,
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
     const prompt = [
       "You are a cricket match analyst.",
       "Generate a concise innings summary headline and EXACTLY 3 highlights using ONLY the provided JSON facts.",
@@ -54,35 +52,17 @@ export class GeminiInningsSummaryProvider implements InningsSummaryProvider {
       `Facts: ${JSON.stringify(facts)}`,
     ].join("\n");
 
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.2,
-          responseMimeType: "application/json",
-          maxOutputTokens: 250,
-        },
-      }),
-      signal: AbortSignal.timeout(env.ASK_MATCH_TIMEOUT_MS),
+    const result = await aiOrchestrator.generateText({
+      prompt,
+      temperature: 0.2,
+      jsonMode: true,
+      maxTokens: 1000,
+      timeoutMs: env.ASK_MATCH_TIMEOUT_MS,
     });
 
-    if (!response.ok) {
-      throw new Error(`Gemini summary returned status ${response.status}`);
-    }
-
-    const rawJson = (await response.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-    };
-    const rawText = rawJson.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawText) {
-      throw new Error("Empty summary response");
-    }
-
-    const parsed = geminiSummarySchema.parse(JSON.parse(rawText));
+    const parsed = geminiSummarySchema.parse(
+      JSON.parse(extractJsonString(result.text)),
+    );
     return {
       headline: parsed.headline,
       highlights: [parsed.highlights[0]!, parsed.highlights[1]!, parsed.highlights[2]!],
@@ -112,14 +92,15 @@ export function buildDeterministicInningsSummary(
   return { headline, highlights: [h1, h2, h3] };
 }
 
-let activeSummaryProvider: InningsSummaryProvider = new GeminiInningsSummaryProvider();
+let activeSummaryProvider: InningsSummaryProvider =
+  new OrchestratedInningsSummaryProvider();
 
 export function setInningsSummaryProvider(provider: InningsSummaryProvider): void {
   activeSummaryProvider = provider;
 }
 
 export function resetInningsSummaryProvider(): void {
-  activeSummaryProvider = new GeminiInningsSummaryProvider();
+  activeSummaryProvider = new OrchestratedInningsSummaryProvider();
 }
 
 export async function getInningsSummary(

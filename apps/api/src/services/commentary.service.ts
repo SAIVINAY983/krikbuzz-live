@@ -4,9 +4,10 @@ import { prisma } from "../lib/prisma.js";
 import {
   GeminiHttpError,
   geminiCoordinator,
-  parseRetryAfterMs,
 } from "../utils/gemini-coordinator.js";
 import { matchWsHub } from "../ws/match-ws-hub.js";
+import { aiOrchestrator } from "./ai/ai-orchestrator.js";
+import { AiProviderError } from "./ai/ai-provider.types.js";
 
 export interface CommentaryContextInput {
   ball: BallDeliveryDto;
@@ -24,17 +25,8 @@ export interface CommentaryQueueConfig {
   timeoutMs: number;
 }
 
-export class GeminiCommentaryProvider implements CommentaryProvider {
+export class OrchestratedCommentaryProvider implements CommentaryProvider {
   public async generate(input: CommentaryContextInput): Promise<string> {
-    const apiKey = env.GEMINI_API_KEY;
-    if (!apiKey) {
-      throw new Error("AI commentary unavailable: GEMINI_API_KEY is not configured");
-    }
-
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      env.GEMINI_MODEL,
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
     const { ball, innings } = input;
     const deliveryFacts = {
       inningsNumber: ball.inningsNumber,
@@ -60,40 +52,14 @@ export class GeminiCommentaryProvider implements CommentaryProvider {
       `Facts: ${JSON.stringify(deliveryFacts)}`,
     ].join("\n");
 
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.4,
-          maxOutputTokens: 100,
-        },
-      }),
-      signal: AbortSignal.timeout(queueConfig.timeoutMs),
+    const result = await aiOrchestrator.generateText({
+      prompt,
+      temperature: 0.4,
+      maxTokens: 600,
+      timeoutMs: queueConfig.timeoutMs,
     });
 
-    if (!response.ok) {
-      const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
-      throw new GeminiHttpError(
-        `Gemini commentary provider returned status ${response.status}`,
-        response.status,
-        retryAfterMs,
-      );
-    }
-
-    const rawJson = (await response.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-    };
-
-    const text = rawJson.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    if (!text) {
-      throw new Error("Gemini commentary provider returned an empty response");
-    }
-
-    return text;
+    return result.text;
   }
 }
 
@@ -125,6 +91,9 @@ export function buildDeterministicFallbackCommentary(
 }
 
 function isRetryableError(err: unknown): { retryable: boolean; retryAfterMs?: number } {
+  if (err instanceof AiProviderError) {
+    return { retryable: err.retryable, retryAfterMs: err.retryAfterMs };
+  }
   if (err instanceof GeminiHttpError) {
     if (err.status === 429 || err.status === 503) {
       return { retryable: true, retryAfterMs: err.retryAfterMs };
@@ -139,7 +108,7 @@ function isRetryableError(err: unknown): { retryable: boolean; retryAfterMs?: nu
   return { retryable: false };
 }
 
-let activeCommentaryProvider: CommentaryProvider = new GeminiCommentaryProvider();
+let activeCommentaryProvider: CommentaryProvider = new OrchestratedCommentaryProvider();
 let queueConfig: CommentaryQueueConfig = {
   minIntervalMs: env.COMMENTARY_MIN_INTERVAL_MS,
   maxRetries: env.COMMENTARY_MAX_RETRIES,
@@ -162,7 +131,7 @@ export function setCommentaryProvider(provider: CommentaryProvider): void {
 }
 
 export function resetCommentaryProvider(): void {
-  activeCommentaryProvider = new GeminiCommentaryProvider();
+  activeCommentaryProvider = new OrchestratedCommentaryProvider();
 }
 
 export function setCommentaryQueueConfig(overrides: Partial<CommentaryQueueConfig>): void {

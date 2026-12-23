@@ -5,6 +5,8 @@ import { AppError } from "../errors/app-error.js";
 import { prisma } from "../lib/prisma.js";
 import { geminiCoordinator } from "../utils/gemini-coordinator.js";
 import { SlidingWindowRateLimiter } from "../utils/rate-limiter.js";
+import { aiOrchestrator } from "./ai/ai-orchestrator.js";
+import { AiProviderError } from "./ai/ai-provider.types.js";
 
 export interface BatterStats {
   batterName: string;
@@ -55,24 +57,11 @@ export interface AskMatchProvider {
   answerQuestion(context: MatchAskContext, question: string): Promise<string>;
 }
 
-export class GeminiAskMatchProvider implements AskMatchProvider {
+export class OrchestratedAskMatchProvider implements AskMatchProvider {
   public async answerQuestion(
     context: MatchAskContext,
     question: string,
   ): Promise<string> {
-    const apiKey = env.GEMINI_API_KEY;
-    if (!apiKey) {
-      throw new AppError(
-        "Ask the Match AI service is not configured (GEMINI_API_KEY is missing)",
-        503,
-        "ASK_MATCH_UNAVAILABLE",
-      );
-    }
-
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      env.GEMINI_MODEL,
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
     const prompt = [
       "You are 'Ask the Match', a factual cricket match assistant for Krikbuzz Live.",
       "Answer the user's question concisely using ONLY the provided MATCH_CONTEXT JSON.",
@@ -84,27 +73,37 @@ export class GeminiAskMatchProvider implements AskMatchProvider {
       `USER_QUESTION: ${JSON.stringify(question)}`,
     ].join("\n");
 
-    let response: Response;
     try {
-      response = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.1,
-            maxOutputTokens: 200,
-          },
-        }),
-        signal: AbortSignal.timeout(env.ASK_MATCH_TIMEOUT_MS),
+      const result = await aiOrchestrator.generateText({
+        prompt,
+        temperature: 0.1,
+        maxTokens: 800,
+        timeoutMs: env.ASK_MATCH_TIMEOUT_MS,
       });
+      return result.text;
     } catch (err) {
-      if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
-        throw new AppError(
-          "Ask the Match is temporarily unavailable due to AI timeout. Please try again shortly.",
-          503,
-          "ASK_MATCH_TEMPORARILY_UNAVAILABLE",
-        );
+      if (err instanceof AiProviderError) {
+        if (err.category === "CONFIG_ERROR") {
+          throw new AppError(
+            "Ask the Match AI service is not configured",
+            503,
+            "ASK_MATCH_UNAVAILABLE",
+          );
+        }
+        if (
+          err.category === "RATE_LIMIT" ||
+          err.category === "TIMEOUT" ||
+          err.category === "UNAVAILABLE" ||
+          err.httpStatus === 429 ||
+          err.httpStatus === 503
+        ) {
+          throw new AppError(
+            "Ask the Match is temporarily unavailable due to high AI demand. Please try again shortly.",
+            503,
+            "ASK_MATCH_TEMPORARILY_UNAVAILABLE",
+          );
+        }
+        throw new AppError(err.message, 502, "ASK_MATCH_PROVIDER_ERROR");
       }
       throw new AppError(
         "Ask the Match AI provider request failed",
@@ -112,43 +111,10 @@ export class GeminiAskMatchProvider implements AskMatchProvider {
         "ASK_MATCH_PROVIDER_ERROR",
       );
     }
-
-    if (response.status === 429 || response.status === 503) {
-      throw new AppError(
-        "Ask the Match is temporarily unavailable due to high AI demand. Please try again shortly.",
-        503,
-        "ASK_MATCH_TEMPORARILY_UNAVAILABLE",
-      );
-    }
-
-    if (!response.ok) {
-      throw new AppError(
-        `Ask the Match AI provider returned status ${response.status}`,
-        502,
-        "ASK_MATCH_PROVIDER_ERROR",
-      );
-    }
-
-    const rawJson = (await response.json().catch(() => null)) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-    } | null;
-
-    const answer = rawJson?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    if (!answer) {
-      throw new AppError(
-        "Ask the Match AI provider returned an empty response",
-        502,
-        "ASK_MATCH_PROVIDER_ERROR",
-      );
-    }
-
-    return answer;
   }
 }
 
-let activeAskProvider: AskMatchProvider = new GeminiAskMatchProvider();
+let activeAskProvider: AskMatchProvider = new OrchestratedAskMatchProvider();
 export const askMatchRateLimiter = new SlidingWindowRateLimiter(10, 60_000, "ask");
 
 export function setAskMatchProvider(provider: AskMatchProvider): void {
@@ -156,7 +122,7 @@ export function setAskMatchProvider(provider: AskMatchProvider): void {
 }
 
 export function resetAskMatchProvider(): void {
-  activeAskProvider = new GeminiAskMatchProvider();
+  activeAskProvider = new OrchestratedAskMatchProvider();
 }
 
 export function buildMatchAskContext(
