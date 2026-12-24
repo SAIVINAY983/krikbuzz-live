@@ -9,7 +9,7 @@ import { WebSocket } from "ws";
  * Lightweight RESP2 TCP server supporting PING, INFO, QUIT, PSUBSCRIBE, PUBLISH, and EVAL
  * so real `ioredis` clients can be tested end-to-end over TCP sockets without external services.
  */
-function startResp2TestServer(): Promise<{
+function startResp2TestServer(listenPort = 0): Promise<{
   port: number;
   close: () => Promise<void>;
 }> {
@@ -140,7 +140,7 @@ function startResp2TestServer(): Promise<{
   });
 
   return new Promise((resolve) => {
-    server.listen(0, "127.0.0.1", () => {
+    server.listen(listenPort, "127.0.0.1", () => {
       const addr = server.address() as AddressInfo;
       resolve({
         port: addr.port,
@@ -362,4 +362,99 @@ describe("Redis Pub/Sub Scaling & Shared Rate Limiting", () => {
     await redisA.quit();
     await redisB.quit();
   });
+
+  it("recovers cross-instance delivery and connected state after Redis disconnect and initial unavailability", async () => {
+    const { RedisPubSubBus } = await import("../src/lib/redis-pubsub.js");
+
+    // 1. Start with Redis down on a dedicated port, then start the RESP2 server
+    const tempServer = await startResp2TestServer(0);
+    const fixedPort = tempServer.port;
+    await tempServer.close();
+
+    const busA = new RedisPubSubBus();
+    const busB = new RedisPubSubBus();
+    const receivedByB: Array<{ eventId: string; kind: string }> = [];
+    const seenByB = new Set<string>();
+    busB.onMatchEnvelope((env) => {
+      if (seenByB.has(env.eventId)) return;
+      seenByB.add(env.eventId);
+      receivedByB.push({ eventId: env.eventId, kind: env.kind });
+    });
+
+    // Initial connect while Redis is unavailable -> returns false, does not throw
+    const [okA, okB] = await Promise.all([
+      busA.connect(`redis://127.0.0.1:${fixedPort}`),
+      busB.connect(`redis://127.0.0.1:${fixedPort}`),
+    ]);
+    expect(okA).toBe(false);
+    expect(okB).toBe(false);
+    expect(busA.connected).toBe(false);
+    expect(busB.connected).toBe(false);
+
+    // Bring Redis up on that port -> both buses recover & subscribe automatically
+    let respServer = await startResp2TestServer(fixedPort);
+    for (let i = 0; i < 40; i++) {
+      if (busA.connected && busB.connected) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    expect(busA.connected).toBe(true);
+    expect(busB.connected).toBe(true);
+
+    // Publish event 1 -> B receives it once
+    await busA.publishMatchEvent({
+      eventId: "rec-ev-1",
+      originInstanceId: "inst-a",
+      matchId: "demo",
+      kind: "ball",
+      payload: { seq: 1 },
+    });
+    for (let i = 0; i < 20 && receivedByB.length < 1; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(receivedByB).toEqual([{ eventId: "rec-ev-1", kind: "ball" }]);
+
+    // 2. Simulate mid-stream Redis disconnect -> connected becomes false
+    await respServer.close();
+    for (let i = 0; i < 20 && (busA.connected || busB.connected); i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(busA.connected).toBe(false);
+    expect(busB.connected).toBe(false);
+
+    // Bring Redis back -> both buses reconnect and resume cross-instance delivery without duplicates
+    respServer = await startResp2TestServer(fixedPort);
+    for (let i = 0; i < 40; i++) {
+      if (busA.connected && busB.connected) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    expect(busA.connected).toBe(true);
+    expect(busB.connected).toBe(true);
+
+    await busA.publishMatchEvent({
+      eventId: "rec-ev-2",
+      originInstanceId: "inst-a",
+      matchId: "demo",
+      kind: "chat",
+      payload: { id: "c2" },
+    });
+    // Publish same eventId again to ensure deduplication
+    await busA.publishMatchEvent({
+      eventId: "rec-ev-2",
+      originInstanceId: "inst-a",
+      matchId: "demo",
+      kind: "chat",
+      payload: { id: "c2" },
+    });
+    for (let i = 0; i < 20 && receivedByB.length < 2; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(receivedByB).toEqual([
+      { eventId: "rec-ev-1", kind: "ball" },
+      { eventId: "rec-ev-2", kind: "chat" },
+    ]);
+
+    await busA.disconnect();
+    await busB.disconnect();
+    await respServer.close();
+  }, 20000);
 });

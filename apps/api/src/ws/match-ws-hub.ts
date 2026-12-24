@@ -21,13 +21,29 @@ interface MatchClientConnection {
 }
 
 const MAX_SEEN_EVENT_IDS = 2000;
+// 512 KB per-client send queue cap: accommodates ~250-1000 buffered JSON frames
+// during transient network stalls while disconnecting genuinely stalled consumers.
+export const DEFAULT_MAX_BUFFERED_AMOUNT_BYTES = 512 * 1024;
+// Maximum live events buffered per replaying client before treating it as stalled.
+export const DEFAULT_MAX_REPLAY_BUFFER_EVENTS = 1000;
+
+export interface MatchWsHubOptions {
+  maxBufferedAmountBytes?: number;
+  maxReplayBufferEvents?: number;
+}
 
 export class MatchWsHub {
   private readonly clientsByMatch = new Map<string, Set<MatchClientConnection>>();
   private readonly seenEventIds = new Set<string>();
   private readonly seenEventOrder: string[] = [];
+  private readonly maxBufferedAmountBytes: number;
+  private readonly maxReplayBufferEvents: number;
 
-  constructor() {
+  constructor(options: MatchWsHubOptions = {}) {
+    this.maxBufferedAmountBytes =
+      options.maxBufferedAmountBytes ?? DEFAULT_MAX_BUFFERED_AMOUNT_BYTES;
+    this.maxReplayBufferEvents =
+      options.maxReplayBufferEvents ?? DEFAULT_MAX_REPLAY_BUFFER_EVENTS;
     redisPubSubBus.onMatchEnvelope((envelope) => {
       this.handleRemoteEnvelope(envelope);
     });
@@ -96,6 +112,31 @@ export class MatchWsHub {
     return client;
   }
 
+  private disconnectSlowClient(client: MatchClientConnection, reason: string): void {
+    this.removeClient(client);
+    client.liveBuffer = [];
+    client.commentaryBuffer = [];
+    client.chatBuffer = [];
+    if (
+      client.ws.readyState === WebSocket.OPEN ||
+      client.ws.readyState === WebSocket.CONNECTING
+    ) {
+      try {
+        client.ws.close(1008, reason);
+      } catch {
+        // Ignore close errors on stalled sockets
+      }
+    }
+  }
+
+  private isReplayBufferFull(client: MatchClientConnection): boolean {
+    const total =
+      client.liveBuffer.length +
+      client.commentaryBuffer.length +
+      client.chatBuffer.length;
+    return total >= this.maxReplayBufferEvents;
+  }
+
   public sendToClient(
     client: MatchClientConnection,
     message: WsServerMessage<unknown> | WsChatMessage | WsCommentaryMessage,
@@ -103,8 +144,17 @@ export class MatchWsHub {
     if (client.ws.readyState !== WebSocket.OPEN) {
       return false;
     }
-    client.ws.send(JSON.stringify(message));
-    return true;
+    if (client.ws.bufferedAmount > this.maxBufferedAmountBytes) {
+      this.disconnectSlowClient(client, "Slow consumer backpressure");
+      return false;
+    }
+    try {
+      client.ws.send(JSON.stringify(message));
+      return true;
+    } catch {
+      this.disconnectSlowClient(client, "WebSocket send failed");
+      return false;
+    }
   }
 
   public finishReplay(client: MatchClientConnection, replayedLastSeq: number): void {
@@ -112,18 +162,23 @@ export class MatchWsHub {
 
     for (const buffered of client.liveBuffer) {
       if (buffered.seq > client.lastSentSeq) {
-        if (this.sendToClient(client, buffered)) {
-          client.lastSentSeq = buffered.seq;
+        if (!this.sendToClient(client, buffered)) {
+          return;
         }
+        client.lastSentSeq = buffered.seq;
       }
     }
 
     for (const commentaryMsg of client.commentaryBuffer) {
-      this.sendToClient(client, commentaryMsg);
+      if (!this.sendToClient(client, commentaryMsg)) {
+        return;
+      }
     }
 
     for (const chatMsg of client.chatBuffer) {
-      this.sendToClient(client, chatMsg);
+      if (!this.sendToClient(client, chatMsg)) {
+        return;
+      }
     }
 
     client.liveBuffer = [];
@@ -136,6 +191,9 @@ export class MatchWsHub {
     const set = this.clientsByMatch.get(client.matchId);
     if (!set) return;
     set.delete(client);
+    client.liveBuffer = [];
+    client.commentaryBuffer = [];
+    client.chatBuffer = [];
     if (set.size === 0) {
       this.clientsByMatch.delete(client.matchId);
     }
@@ -153,13 +211,17 @@ export class MatchWsHub {
       payload,
     };
 
-    for (const client of set) {
+    for (const client of Array.from(set)) {
       if (client.ws.readyState !== WebSocket.OPEN) {
         this.removeClient(client);
         continue;
       }
 
       if (client.isReplaying) {
+        if (this.isReplayBufferFull(client)) {
+          this.disconnectSlowClient(client, "Replay buffer limit exceeded");
+          continue;
+        }
         client.liveBuffer.push(message);
         continue;
       }
@@ -187,13 +249,17 @@ export class MatchWsHub {
       payload,
     };
 
-    for (const client of set) {
+    for (const client of Array.from(set)) {
       if (client.ws.readyState !== WebSocket.OPEN) {
         this.removeClient(client);
         continue;
       }
 
       if (client.isReplaying) {
+        if (this.isReplayBufferFull(client)) {
+          this.disconnectSlowClient(client, "Replay buffer limit exceeded");
+          continue;
+        }
         client.commentaryBuffer.push(event);
         continue;
       }
@@ -215,13 +281,17 @@ export class MatchWsHub {
       },
     };
 
-    for (const client of set) {
+    for (const client of Array.from(set)) {
       if (client.ws.readyState !== WebSocket.OPEN) {
         this.removeClient(client);
         continue;
       }
 
       if (client.isReplaying) {
+        if (this.isReplayBufferFull(client)) {
+          this.disconnectSlowClient(client, "Replay buffer limit exceeded");
+          continue;
+        }
         client.chatBuffer.push(event);
         continue;
       }

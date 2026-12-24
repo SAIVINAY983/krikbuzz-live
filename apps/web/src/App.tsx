@@ -33,6 +33,7 @@ import {
   fetchMatches,
   fetchMyPredictions,
 } from "./lib/api";
+import { createMatchWsManager, mergeUniqueBall, type MatchWsManager } from "./lib/ws-reconnect";
 
 const TOKEN_STORAGE_KEY = "krikbuzz_auth_token";
 const USER_STORAGE_KEY = "krikbuzz_auth_user";
@@ -62,7 +63,7 @@ export function App() {
   const [recentBalls, setRecentBalls] = useState<BallDeliveryDto[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessageDto[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
-  const [wsReconnectNonce, setWsReconnectNonce] = useState(0);
+  const wsManagerRef = useRef<MatchWsManager | null>(null);
   const [myPredictions, setMyPredictions] = useState<PredictionDto[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntryDto[]>([]);
   const [leaderboardLoading, setLeaderboardLoading] = useState(false);
@@ -174,41 +175,24 @@ export function App() {
 
   useEffect(() => {
     if (!demoMatch || apiStatus !== "online") return;
-    let disposed = false;
-    let reconnectTimer: number | undefined;
-    let activeWs: WebSocket | null = null;
-    let attempt = 0;
+    const matchId = demoMatch.id;
 
-    const connect = () => {
-      if (disposed) return;
-      const ws = new WebSocket(buildMatchWsUrl(demoMatch.id, lastSeqRef.current));
-      activeWs = ws;
-
-      ws.onopen = () => {
-        if (disposed) return;
-        attempt = 0;
-        setWsConnected(true);
-      };
-
-      ws.onclose = () => {
-        if (disposed) return;
-        setWsConnected(false);
-        const delayMs = Math.min(8000, 1000 * Math.pow(2, attempt));
-        attempt += 1;
-        reconnectTimer = window.setTimeout(connect, delayMs);
-      };
-
-      ws.onerror = () => {
-        if (disposed) return;
-        setWsConnected(false);
-      };
-
-      ws.onmessage = (event) => {
+    const manager = createMatchWsManager({
+      getUrl: () => buildMatchWsUrl(matchId, lastSeqRef.current),
+      onOpen: () => setWsConnected(true),
+      onDisconnect: () => setWsConnected(false),
+      onMessage: (data) => {
         try {
-          const raw = JSON.parse(String(event.data)) as
+          const raw = JSON.parse(String(data)) as
             | WsServerMessage<BallBroadcastPayload>
             | WsChatMessage
-            | WsCommentaryMessage;
+            | WsCommentaryMessage
+            | { type: "pong" }
+            | { type: "connection.ack" };
+
+          if (raw.type === "pong" || raw.type === "connection.ack") {
+            return;
+          }
 
           if (raw.type === "commentary" && raw.payload && "ballId" in raw.payload) {
             const comm = raw.payload;
@@ -240,11 +224,8 @@ export function App() {
           const msg = raw as WsServerMessage<BallBroadcastPayload>;
           if (msg.type === "ball" && msg.payload?.ball) {
             const { ball, innings } = msg.payload;
+            setRecentBalls((prev) => mergeUniqueBall(prev, ball, 18));
             lastSeqRef.current = Math.max(lastSeqRef.current, ball.sequence);
-            setRecentBalls((prev) => {
-              if (prev.some((b) => b.sequence === ball.sequence)) return prev;
-              return [...prev, ball].slice(-18);
-            });
             if (innings) {
               setDemoMatch((prev) => {
                 if (!prev) return prev;
@@ -263,9 +244,9 @@ export function App() {
               });
 
               if (ball.isLegalDelivery && innings.legalBalls % 6 === 0) {
-                void refreshLeaderboard(demoMatch.id);
+                void refreshLeaderboard(matchId);
                 if (tokenRef.current) {
-                  void refreshMyPredictions(demoMatch.id, tokenRef.current);
+                  void refreshMyPredictions(matchId, tokenRef.current);
                 }
               }
             }
@@ -273,19 +254,19 @@ export function App() {
         } catch {
           // Ignore malformed WS frames
         }
-      };
-    };
+      },
+    });
 
-    connect();
+    wsManagerRef.current = manager;
+    manager.start();
 
     return () => {
-      disposed = true;
-      if (reconnectTimer !== undefined) {
-        window.clearTimeout(reconnectTimer);
+      manager.dispose();
+      if (wsManagerRef.current === manager) {
+        wsManagerRef.current = null;
       }
-      activeWs?.close();
     };
-  }, [demoMatch?.id, apiStatus, wsReconnectNonce, refreshLeaderboard, refreshMyPredictions]);
+  }, [demoMatch?.id, apiStatus, refreshLeaderboard, refreshMyPredictions]);
 
   function handleAuthenticated(newToken: string, newUser: PublicUser) {
     localStorage.setItem(TOKEN_STORAGE_KEY, newToken);
@@ -352,7 +333,7 @@ export function App() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setWsReconnectNonce((n) => n + 1)}
+                  onClick={() => wsManagerRef.current?.reconnectNow()}
                   className="rounded-lg border border-amber-400/30 bg-amber-500/15 px-3 py-1 font-medium text-amber-100 transition hover:bg-amber-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                 >
                   Reconnect now

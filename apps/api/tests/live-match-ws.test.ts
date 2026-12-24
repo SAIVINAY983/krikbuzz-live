@@ -217,11 +217,16 @@ const mockPrisma = {
         where,
         take,
       }: {
-        where: { matchId: string; sequence: { gt: number } };
+        where: { matchId: string; inningsNumber?: number; sequence?: { gt: number } };
         take?: number;
       }) => {
         const sorted = ballsList
-          .filter((b) => b.matchId === where.matchId && b.sequence > where.sequence.gt)
+          .filter(
+            (b) =>
+              b.matchId === where.matchId &&
+              (where.inningsNumber === undefined || b.inningsNumber === where.inningsNumber) &&
+              (where.sequence?.gt === undefined || b.sequence > where.sequence.gt),
+          )
           .sort((a, b) => a.sequence - b.sequence);
         return take !== undefined ? sorted.slice(0, take) : sorted;
       },
@@ -428,5 +433,163 @@ describe("Live Cricket Engine, REST APIs, and WebSocket Delivery", () => {
     expect(ballSeqs[0]).toBe(1);
     expect(ballSeqs[259]).toBe(260);
     ws.close();
+  });
+
+  it("loops demo match after innings 2 while keeping monotonic sequences, and marks non-demo matches COMPLETED", async () => {
+    // 1. Demo match with completed innings 2 resets to innings 1 and keeps sequence monotonic
+    inningsList.push({
+      id: "inn_demo_2",
+      matchId: "demo",
+      inningsNumber: 2,
+      battingTeam: "AUS",
+      bowlingTeam: "IND",
+      runs: 150,
+      wickets: 10,
+      legalBalls: 100,
+      overs: "16.4",
+      runRate: 9,
+      targetRuns: 160,
+      isCompleted: true,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const demoMatch = matchesMap.get("demo")!;
+    demoMatch.currentInnings = 2;
+
+    ballsList.push({
+      id: "b_prev",
+      matchId: "demo",
+      inningsNumber: 2,
+      sequence: 50,
+      overNumber: 16,
+      ballNumber: 4,
+      batterRuns: 0,
+      extraRuns: 0,
+      extraType: "NONE",
+      isWicket: true,
+      wicketType: "bowled",
+      dismissedPlayer: "M. Starc",
+      totalRuns: 0,
+      isLegalDelivery: true,
+      batterName: "M. Starc",
+      bowlerName: "J. Bumrah",
+      commentary: "Out",
+      createdAt: new Date(),
+    });
+
+    const resetBall = await recordAndBroadcastNextDelivery("demo");
+    expect(resetBall.ball.inningsNumber).toBe(1);
+    expect(resetBall.ball.sequence).toBe(51);
+
+    // 2. Non-demo match with completed innings 2 transitions to COMPLETED and rejects further deliveries
+    const customNow = new Date();
+    matchesMap.set("custom-match", {
+      id: "custom-match",
+      slug: "custom-match",
+      title: "Custom Match",
+      venue: "MCG",
+      format: "T20",
+      status: "LIVE",
+      teamAName: "India",
+      teamAShort: "IND",
+      teamBName: "Australia",
+      teamBShort: "AUS",
+      totalOvers: 20,
+      currentInnings: 2,
+      startsAt: customNow,
+      createdAt: customNow,
+      updatedAt: customNow,
+    });
+    inningsList.push({
+      id: "inn_custom_2",
+      matchId: "custom-match",
+      inningsNumber: 2,
+      battingTeam: "AUS",
+      bowlingTeam: "IND",
+      runs: 140,
+      wickets: 10,
+      legalBalls: 90,
+      overs: "15.0",
+      runRate: 9.33,
+      targetRuns: 160,
+      isCompleted: true,
+      createdAt: customNow,
+      updatedAt: customNow,
+    });
+
+    await expect(recordAndBroadcastNextDelivery("custom-match")).rejects.toMatchObject({
+      statusCode: 409,
+      code: "MATCH_COMPLETED",
+    });
+    expect(matchesMap.get("custom-match")?.status).toBe("COMPLETED");
+  });
+
+  it("transitions from completed innings 1 to innings 2 with targetRuns = previousRuns + 1 and currentInnings = 2", async () => {
+    const now = new Date();
+    matchesMap.set("inn-transition-match", {
+      id: "inn-transition-match",
+      slug: "inn-transition-match",
+      title: "Transition Match",
+      venue: "Wankhede",
+      format: "T20",
+      status: "LIVE",
+      teamAName: "India",
+      teamAShort: "IND",
+      teamBName: "Australia",
+      teamBShort: "AUS",
+      totalOvers: 20,
+      currentInnings: 1,
+      startsAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+    inningsList.push({
+      id: "inn_trans_1",
+      matchId: "inn-transition-match",
+      inningsNumber: 1,
+      battingTeam: "IND",
+      bowlingTeam: "AUS",
+      runs: 159,
+      wickets: 10,
+      legalBalls: 112,
+      overs: "18.4",
+      runRate: 8.52,
+      targetRuns: null,
+      isCompleted: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const result = await recordAndBroadcastNextDelivery("inn-transition-match");
+    expect(result.ball.inningsNumber).toBe(2);
+    expect(result.innings.inningsNumber).toBe(2);
+    expect(result.innings.targetRuns).toBe(160);
+    expect(matchesMap.get("inn-transition-match")?.currentInnings).toBe(2);
+  });
+
+  it("responds to client ping with pong without broadcasting to other clients or altering sequence", async () => {
+    const ws1 = new WebSocket(`${baseWsUrl}/ws?matchId=demo&since=0`);
+    const ws2 = new WebSocket(`${baseWsUrl}/ws?matchId=demo&since=0`);
+
+    const ack1 = await collectWsMessages(ws1, 1);
+    const ack2 = await collectWsMessages(ws2, 1);
+    expect(ack1[0]?.type).toBe("connection.ack");
+    expect(ack2[0]?.type).toBe("connection.ack");
+
+    const ws1Next = collectWsMessages(ws1, 1, 1000);
+    const ws2Received: Array<{ type: string }> = [];
+    ws2.on("message", (raw) => {
+      ws2Received.push(JSON.parse(raw.toString()) as { type: string });
+    });
+
+    ws1.send(JSON.stringify({ type: "ping" }));
+    const pongMsgs = await ws1Next;
+    expect(pongMsgs).toEqual([{ type: "pong" }]);
+
+    await new Promise((r) => setTimeout(r, 100));
+    expect(ws2Received).toHaveLength(0);
+
+    ws1.close();
+    ws2.close();
   });
 });

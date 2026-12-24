@@ -17,6 +17,8 @@ export class RedisPubSubBus {
   private pub: Redis | null = null;
   private sub: Redis | null = null;
   private isReady = false;
+  private hasSubscribed = false;
+  private subscribeInFlight: Promise<void> | null = null;
   private handler: MatchEnvelopeHandler | null = null;
 
   public onMatchEnvelope(handler: MatchEnvelopeHandler): void {
@@ -28,7 +30,36 @@ export class RedisPubSubBus {
   }
 
   public get connected(): boolean {
-    return this.isReady && this.pub?.status === "ready" && this.sub?.status === "ready";
+    return (
+      this.isReady &&
+      this.hasSubscribed &&
+      this.pub?.status === "ready" &&
+      this.sub?.status === "ready"
+    );
+  }
+
+  private async ensurePatternSubscribed(sub: Redis): Promise<void> {
+    if (this.hasSubscribed) {
+      return;
+    }
+    if (!this.subscribeInFlight) {
+      this.subscribeInFlight = sub
+        .psubscribe(`${CHANNEL_PREFIX}*`)
+        .then(() => {
+          this.hasSubscribed = true;
+        })
+        .finally(() => {
+          this.subscribeInFlight = null;
+        });
+    }
+    await this.subscribeInFlight;
+  }
+
+  private syncReadyState(): void {
+    this.isReady =
+      this.hasSubscribed &&
+      this.pub?.status === "ready" &&
+      this.sub?.status === "ready";
   }
 
   public async connect(redisUrl = env.REDIS_URL): Promise<boolean> {
@@ -40,6 +71,9 @@ export class RedisPubSubBus {
       return this.connected;
     }
 
+    this.hasSubscribed = false;
+    this.isReady = false;
+
     const commonOpts = {
       maxRetriesPerRequest: 1,
       enableReadyCheck: false,
@@ -50,6 +84,24 @@ export class RedisPubSubBus {
 
     const pub = new Redis(redisUrl, commonOpts);
     const sub = new Redis(redisUrl, commonOpts);
+
+    pub.on("ready", () => {
+      this.syncReadyState();
+    });
+    sub.on("ready", () => {
+      void (async () => {
+        try {
+          await this.ensurePatternSubscribed(sub);
+          this.syncReadyState();
+        } catch (err) {
+          this.isReady = false;
+          console.warn(
+            "Redis psubscribe on ready failed:",
+            err instanceof Error ? err.message : err,
+          );
+        }
+      })();
+    });
 
     pub.on("error", (err) => {
       this.isReady = false;
@@ -82,9 +134,9 @@ export class RedisPubSubBus {
 
     try {
       await Promise.all([pub.connect(), sub.connect()]);
-      await sub.psubscribe(`${CHANNEL_PREFIX}*`);
-      this.isReady = true;
-      return true;
+      await this.ensurePatternSubscribed(sub);
+      this.syncReadyState();
+      return this.connected;
     } catch (err) {
       this.isReady = false;
       console.warn(
@@ -116,6 +168,8 @@ export class RedisPubSubBus {
 
   public async disconnect(): Promise<void> {
     this.isReady = false;
+    this.hasSubscribed = false;
+    this.subscribeInFlight = null;
     const clients = [this.pub, this.sub].filter((c): c is Redis => c !== null);
     this.pub = null;
     this.sub = null;

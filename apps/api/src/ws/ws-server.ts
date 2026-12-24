@@ -55,6 +55,19 @@ export function createWebSocketServer(httpServer: Server): WebSocketServer {
         matchWsHub.removeClient(client);
       });
 
+      ws.on("message", (rawData) => {
+        try {
+          const text = typeof rawData === "string" ? rawData : rawData.toString("utf8");
+          if (text.length > 1024) return;
+          const parsed = JSON.parse(text) as { type?: unknown };
+          if (parsed && parsed.type === "ping" && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "pong" }));
+          }
+        } catch {
+          // Ignore malformed client frames without interrupting replay or delivery
+        }
+      });
+
       void (async () => {
         try {
           const match = await prisma.match.findUnique({
