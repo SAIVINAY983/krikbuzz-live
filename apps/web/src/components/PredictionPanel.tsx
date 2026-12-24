@@ -112,37 +112,42 @@ export function PredictionPanel({
   }
 
   return (
-    <div className="rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 shadow-lg">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <section
+      aria-label="Predict Next Over"
+      className="border border-[#070e1b]/15 bg-white p-4 sm:p-5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#070e1b]/10 pb-3">
         <div className="flex items-center gap-2">
-          <Target className="h-5 w-5 text-emerald-400" />
-          <h2 className="text-base font-semibold text-white">Predict Next Over</h2>
+          <Target className="h-5 w-5 text-[#070e1b]" />
+          <h2 className="font-display text-lg font-extrabold tracking-wide text-[#070e1b] uppercase">
+            Predict Next Over
+          </h2>
         </div>
-        <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-300">
-          Innings {inningsNumber} &bull; Over {overNumber + 1}
+        <span className="bg-[#070e1b] px-2.5 py-0.5 font-mono text-xs font-bold text-[#facc15]">
+          Inn {inningsNumber} &bull; Over {overNumber + 1}
         </span>
       </div>
 
-      <p className="mt-1.5 text-xs text-slate-400">
-        Exact match: 10 pts &bull; Adjacent bucket: 3 pts &bull; Locks on first ball of over.
+      <p className="mt-2 text-xs text-[#070e1b]/70">
+        Exact match: <strong className="text-[#070e1b]">10 pts</strong> &bull; Adjacent: 3 pts &bull; Locks on first ball of over.
       </p>
 
       {isLocked ? (
         <div
           role="status"
-          className="mt-4 flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-200"
+          className="mt-4 flex items-center gap-2 border border-amber-700/30 bg-amber-50 px-3.5 py-3 text-xs font-medium text-amber-900"
         >
-          <Lock className="h-4 w-4 shrink-0 text-amber-400" />
+          <Lock className="h-4 w-4 shrink-0 text-amber-700" />
           <span>No eligible upcoming over is open right now.</span>
         </div>
       ) : existingForTarget ? (
         <div
           role="status"
-          className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-3 text-xs text-emerald-200"
+          className="mt-4 flex items-center gap-2 border border-[#070e1b]/20 bg-[#facc15]/25 px-3.5 py-3 text-xs font-semibold text-[#070e1b]"
         >
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-[#070e1b]" />
           <span>
-            You predicted <strong>{existingForTarget.bucket}</strong> for Innings{" "}
+            Locked in <strong>{existingForTarget.bucket}</strong> for Innings{" "}
             {inningsNumber}, Over {overNumber + 1}.
           </span>
         </div>
@@ -162,14 +167,20 @@ export function PredictionPanel({
                   role="radio"
                   aria-checked={active}
                   onClick={() => setSelectedBucket(b.value)}
-                  className={`flex flex-col items-center rounded-xl border px-3 py-3 text-center transition focus:outline-none focus:ring-2 focus:ring-emerald-400/60 ${
+                  className={`flex flex-col items-center border px-2.5 py-3 text-center transition focus:outline-none focus:ring-2 focus:ring-[#070e1b] ${
                     active
-                      ? "border-emerald-400 bg-emerald-500/20 text-white"
-                      : "border-slate-700/80 bg-slate-950/60 text-slate-300 hover:border-slate-600 hover:text-white"
+                      ? "border-[#070e1b] bg-[#facc15] text-[#070e1b]"
+                      : "border-[#070e1b]/20 bg-[#f7f5ef] text-[#070e1b] hover:border-[#070e1b]"
                   }`}
                 >
-                  <span className="text-sm font-bold">{b.label}</span>
-                  <span className="mt-0.5 text-[11px] text-slate-400">{b.hint}</span>
+                  <span className="text-sm font-extrabold">{b.label}</span>
+                  <span
+                    className={`mt-0.5 text-[11px] ${
+                      active ? "text-[#070e1b]/80" : "text-[#070e1b]/60"
+                    }`}
+                  >
+                    {b.hint}
+                  </span>
                 </button>
               );
             })}
@@ -179,7 +190,7 @@ export function PredictionPanel({
             type="button"
             disabled={!token || user?.role !== "FAN" || !selectedBucket || submitting}
             onClick={() => void handleSubmit()}
-            className="w-full rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-45"
+            className="w-full bg-[#070e1b] px-4 py-2.5 text-xs font-extrabold tracking-wider text-[#facc15] uppercase transition hover:bg-[#101d35] disabled:cursor-not-allowed disabled:opacity-45"
           >
             {!token
               ? "Sign in as a FAN to predict"
@@ -195,12 +206,12 @@ export function PredictionPanel({
       {feedback && (
         <div
           role={feedback.kind === "success" ? "status" : "alert"}
-          className={`mt-3 rounded-xl border px-3.5 py-2.5 text-xs ${
+          className={`mt-3 border px-3.5 py-2.5 text-xs font-semibold ${
             feedback.kind === "success"
-              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+              ? "border-[#070e1b]/20 bg-[#facc15]/25 text-[#070e1b]"
               : feedback.kind === "duplicate" || feedback.kind === "locked"
-                ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
-                : "border-rose-500/30 bg-rose-500/10 text-rose-200"
+                ? "border-amber-700/30 bg-amber-50 text-amber-900"
+                : "border-rose-700/30 bg-rose-50 text-rose-900"
           }`}
         >
           {feedback.message}
@@ -208,8 +219,8 @@ export function PredictionPanel({
       )}
 
       {myPredictions.length > 0 && (
-        <div className="mt-4 border-t border-slate-800 pt-3">
-          <h3 className="text-xs font-semibold tracking-wide text-slate-400 uppercase">
+        <div className="mt-4 border-t border-[#070e1b]/10 pt-3">
+          <h3 className="font-mono text-[11px] font-bold tracking-wider text-[#070e1b]/60 uppercase">
             Your Predictions
           </h3>
           <ul className="mt-2 space-y-1.5">
@@ -219,20 +230,20 @@ export function PredictionPanel({
               .map((pred) => (
                 <li
                   key={pred.id}
-                  className="flex items-center justify-between rounded-lg bg-slate-950/60 px-3 py-1.5 text-xs"
+                  className="flex items-center justify-between border border-[#070e1b]/10 bg-[#f7f5ef] px-3 py-1.5 text-xs"
                 >
-                  <span className="text-slate-300">
+                  <span className="text-[#070e1b]/80">
                     Inn {pred.inningsNumber} &bull; Over {pred.overNumber + 1}:{" "}
-                    <strong className="text-white">{pred.bucket}</strong>
+                    <strong className="text-[#070e1b]">{pred.bucket}</strong>
                   </span>
                   <span
-                    className={
+                    className={`font-mono ${
                       pred.points === null
-                        ? "text-slate-400"
+                        ? "text-[#070e1b]/60"
                         : pred.points > 0
-                          ? "font-semibold text-emerald-300"
-                          : "text-slate-400"
-                    }
+                          ? "font-extrabold text-emerald-700"
+                          : "text-[#070e1b]/60"
+                    }`}
                   >
                     {pred.points === null ? "Pending" : `${pred.points} pts`}
                   </span>
@@ -241,6 +252,6 @@ export function PredictionPanel({
           </ul>
         </div>
       )}
-    </div>
+    </section>
   );
 }

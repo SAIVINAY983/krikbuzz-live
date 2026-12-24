@@ -8,19 +8,26 @@ interface LoadingStateProps {
 
 export function LoadingState({
   title = "Connecting to stadium feed",
-  description = "Verifying live API telemetry and match centre services...",
+  description = "Loading live scorecard, ball-by-ball commentary, and fan arena...",
 }: LoadingStateProps) {
   return (
     <div
       role="status"
       aria-live="polite"
-      className="flex flex-col items-center justify-center rounded-2xl border border-slate-800/80 bg-slate-900/60 px-6 py-16 text-center backdrop-blur-sm"
+      className="border border-[#070e1b]/15 bg-white p-6 sm:p-10"
     >
-      <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
-        <Loader2 className="h-6 w-6 animate-spin" />
+      <div className="flex flex-col items-center text-center">
+        <div className="mb-4 flex h-12 w-12 items-center justify-center bg-[#070e1b] text-[#facc15]">
+          <Loader2 className="h-6 w-6 animate-spin" />
+        </div>
+        <h2 className="font-display text-xl font-extrabold text-[#070e1b] uppercase">{title}</h2>
+        <p className="mt-1 max-w-md text-sm text-[#070e1b]/70">{description}</p>
       </div>
-      <h2 className="text-lg font-semibold text-slate-100">{title}</h2>
-      <p className="mt-1.5 max-w-md text-sm text-slate-400">{description}</p>
+      <div className="mt-8 grid gap-3 sm:grid-cols-3">
+        <div className="h-20 animate-pulse bg-[#f7f5ef]" />
+        <div className="h-20 animate-pulse bg-[#f7f5ef]" />
+        <div className="h-20 animate-pulse bg-[#f7f5ef]" />
+      </div>
     </div>
   );
 }
@@ -39,18 +46,18 @@ export function ErrorState({
   return (
     <div
       role="alert"
-      className="flex flex-col items-center justify-center rounded-2xl border border-rose-500/30 bg-rose-950/20 px-6 py-16 text-center backdrop-blur-sm"
+      className="flex flex-col items-center justify-center border border-rose-700/30 bg-white px-6 py-14 text-center"
     >
-      <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full border border-rose-500/30 bg-rose-500/10 text-rose-400">
+      <div className="mb-4 flex h-12 w-12 items-center justify-center bg-rose-600 text-white">
         <AlertTriangle className="h-6 w-6" />
       </div>
-      <h2 className="text-lg font-semibold text-rose-100">{title}</h2>
-      <p className="mt-1.5 max-w-md text-sm text-rose-200/80">{message}</p>
+      <h2 className="font-display text-xl font-extrabold text-[#070e1b] uppercase">{title}</h2>
+      <p className="mt-1.5 max-w-md text-sm text-[#070e1b]/75">{message}</p>
       {onRetry && (
         <button
           type="button"
           onClick={onRetry}
-          className="mt-6 inline-flex items-center gap-2 rounded-lg border border-rose-400/30 bg-rose-500/15 px-4 py-2 text-sm font-medium text-rose-100 transition hover:bg-rose-500/25 focus:outline-none focus:ring-2 focus:ring-rose-400/50"
+          className="mt-6 inline-flex items-center gap-2 bg-[#facc15] px-4 py-2 text-sm font-extrabold text-[#070e1b] uppercase transition hover:bg-[#fde047]"
         >
           <RefreshCw className="h-4 w-4" />
           Retry connection
@@ -69,17 +76,17 @@ interface EmptyStateProps {
 
 export function EmptyState({ icon, title, description, badge }: EmptyStateProps) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 px-6 py-16 text-center backdrop-blur-sm">
-      <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full border border-slate-700/80 bg-slate-800/70 text-emerald-400">
+    <div className="flex flex-col items-center justify-center border border-dashed border-[#070e1b]/25 bg-white px-6 py-14 text-center">
+      <div className="mb-4 flex h-12 w-12 items-center justify-center bg-[#070e1b] text-[#facc15]">
         {icon ?? <Inbox className="h-6 w-6" />}
       </div>
       {badge && (
-        <span className="mb-3 inline-flex items-center rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium tracking-wide text-emerald-300 uppercase">
+        <span className="mb-3 inline-flex items-center bg-[#facc15] px-2.5 py-0.5 font-mono text-xs font-extrabold tracking-wide text-[#070e1b] uppercase">
           {badge}
         </span>
       )}
-      <h2 className="text-lg font-semibold text-slate-100">{title}</h2>
-      <p className="mt-1.5 max-w-md text-sm text-slate-400">{description}</p>
+      <h2 className="font-display text-xl font-extrabold text-[#070e1b] uppercase">{title}</h2>
+      <p className="mt-1.5 max-w-md text-sm text-[#070e1b]/75">{description}</p>
     </div>
   );
 }

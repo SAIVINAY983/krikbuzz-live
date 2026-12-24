@@ -2,14 +2,26 @@
 
 @layer base {
   :root {
-    color-scheme: dark;
+    color-scheme: light;
   }
 
   body {
-    background-color: #040914;
-    background-image:
-      radial-gradient(ellipse 80% 45% at 50% -10%, rgba(16, 185, 129, 0.16), transparent 70%),
-      radial-gradient(ellipse 60% 35% at 85% 0%, rgba(56, 189, 248, 0.08), transparent 65%);
+    background-color: #f7f5ef;
+    color: #070e1b;
+    font-family: "Inter", system-ui, -apple-system, sans-serif;
     min-height: 100vh;
+  }
+
+  .font-display {
+    font-family: "Barlow Condensed", "Inter", system-ui, sans-serif;
+  }
+
+  .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  ::selection {
+    background-color: rgba(250, 204, 21, 0.45);
+    color: #070e1b;
   }
 }

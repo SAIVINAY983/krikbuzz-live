@@ -168,7 +168,7 @@ export function NotificationOptIn({ matchId, token }: NotificationOptInProps) {
 
   if (state === "unsupported") {
     return (
-      <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-950/70 px-2.5 py-1.5 text-[11px] text-slate-400">
+      <div className="inline-flex items-center gap-1.5 border border-[#1b2942] bg-[#070e1b] px-2.5 py-1.5 text-[11px] text-slate-300">
         <BellOff className="h-3.5 w-3.5" />
         Wicket push unsupported in this browser
       </div>
@@ -177,8 +177,8 @@ export function NotificationOptIn({ matchId, token }: NotificationOptInProps) {
 
   if (!token) {
     return (
-      <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-950/70 px-2.5 py-1.5 text-[11px] text-slate-400">
-        <Bell className="h-3.5 w-3.5" />
+      <div className="inline-flex items-center gap-1.5 border border-[#1b2942] bg-[#070e1b] px-2.5 py-1.5 text-[11px] text-slate-300">
+        <Bell className="h-3.5 w-3.5 text-[#facc15]" />
         Sign in to enable wicket alerts
       </div>
     );
@@ -192,13 +192,13 @@ export function NotificationOptIn({ matchId, token }: NotificationOptInProps) {
           onClick={() => void handleUnsubscribe()}
           disabled={busy}
           aria-label="Disable wicket push notifications"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 bg-[#facc15] px-3 py-1.5 text-xs font-extrabold text-[#070e1b] transition hover:bg-[#fde047] disabled:opacity-50"
         >
           {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <BellRing className="h-3.5 w-3.5" />}
           Wicket Alerts On (Unsubscribe)
         </button>
       ) : state === "denied" ? (
-        <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+        <span className="inline-flex items-center gap-1.5 border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-[11px] text-amber-200">
           <BellOff className="h-3.5 w-3.5" />
           Notifications blocked in browser
         </span>
@@ -208,9 +208,9 @@ export function NotificationOptIn({ matchId, token }: NotificationOptInProps) {
           onClick={() => void handleSubscribe()}
           disabled={busy}
           aria-label="Enable wicket push notifications"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950/80 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-emerald-500/50 hover:text-emerald-200 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 border border-[#2a3f66] bg-[#070e1b] px-3 py-1.5 text-xs font-bold text-slate-100 transition hover:border-[#facc15] hover:text-[#facc15] disabled:opacity-50"
         >
-          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Bell className="h-3.5 w-3.5" />}
+          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Bell className="h-3.5 w-3.5 text-[#facc15]" />}
           Enable Wicket Alerts
         </button>
       )}

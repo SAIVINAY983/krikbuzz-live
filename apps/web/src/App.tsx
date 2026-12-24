@@ -20,6 +20,7 @@ import { AuthBar } from "./components/AuthBar";
 import { FanZoneChat } from "./components/FanZoneChat";
 import { Header, type ApiStatus } from "./components/Header";
 import { InningsSummaryPanel } from "./components/InningsSummaryPanel";
+import { LandingPage } from "./components/LandingPage";
 import { LeaderboardPanel } from "./components/LeaderboardPanel";
 import { NotificationOptIn } from "./components/NotificationOptIn";
 import { PredictionPanel } from "./components/PredictionPanel";
@@ -34,7 +35,20 @@ import {
   fetchMatches,
   fetchMyPredictions,
 } from "./lib/api";
-import { createMatchWsManager, mergeUniqueBall, type MatchWsManager } from "./lib/ws-reconnect";
+import {
+  createMatchWsManager,
+  extractLatestCycleBalls,
+  isNewMatchCycle,
+  isStaleOrOutOfOrderBall,
+  mergeUniqueBall,
+  nextReconnectSeq,
+  type MatchWsManager,
+} from "./lib/ws-reconnect";
+import {
+  pushViewHistory,
+  resolveViewModeFromSearch,
+  type AppViewMode,
+} from "./lib/view-history";
 import {
   extractLatestCompletedCommentary,
   loadOfflineScorecard,
@@ -56,7 +70,13 @@ function loadStoredAuth(): { token: string | null; user: PublicUser | null } {
   }
 }
 
+function getInitialViewMode(): AppViewMode {
+  if (typeof window === "undefined") return "landing";
+  return resolveViewModeFromSearch(window.location.search);
+}
+
 export function App() {
+  const [viewMode, setViewMode] = useState<AppViewMode>(getInitialViewMode);
   const [activeSection, setActiveSection] = useState<NavSection>("live");
   const [apiStatus, setApiStatus] = useState<ApiStatus>("loading");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -87,6 +107,7 @@ export function App() {
   const [summaryError, setSummaryError] = useState<string | null>(null);
 
   const lastSeqRef = useRef(0);
+  const lastBallRef = useRef<BallDeliveryDto | null>(null);
   const tokenRef = useRef(token);
   tokenRef.current = token;
 
@@ -152,10 +173,11 @@ export function App() {
             fetchChatMessages(demo.id, signal),
             fetchInningsSummary(demo.id, undefined, signal).catch(() => null),
           ]);
-          const sliced = balls.slice(-18);
+          const sliced = extractLatestCycleBalls(balls, 18);
           const now = Date.now();
           lastSeqRef.current =
             balls.length > 0 ? balls[balls.length - 1]!.sequence : 0;
+          lastBallRef.current = sliced[sliced.length - 1] ?? null;
           setRecentBalls(sliced);
           setLeaderboard(entries);
           setChatMessages(messages);
@@ -177,6 +199,8 @@ export function App() {
           setCachedAiCommentary(cached.latestAiCommentary ?? null);
           setLastUpdatedAt(cached.updatedAt);
           lastSeqRef.current = cached.lastSequence;
+          lastBallRef.current =
+            cached.recentBalls[cached.recentBalls.length - 1] ?? null;
           setShowingOfflineCache(true);
           setIsOffline(true);
           setApiStatus("online");
@@ -192,6 +216,16 @@ export function App() {
     },
     [],
   );
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setViewMode(resolveViewModeFromSearch(window.location.search));
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, []);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -285,11 +319,24 @@ export function App() {
           const msg = raw as WsServerMessage<BallBroadcastPayload>;
           if (msg.type === "ball" && msg.payload?.ball) {
             const { ball, innings } = msg.payload;
+            const prevBall = lastBallRef.current ?? undefined;
+            if (prevBall && isStaleOrOutOfOrderBall(prevBall, ball)) {
+              return;
+            }
+            const rolledOver = prevBall ? isNewMatchCycle(prevBall, ball) : false;
             setRecentBalls((prev) => mergeUniqueBall(prev, ball, 18));
-            lastSeqRef.current = Math.max(lastSeqRef.current, ball.sequence);
+            lastSeqRef.current = nextReconnectSeq(lastSeqRef.current, ball, prevBall);
+            lastBallRef.current = ball;
             if (innings) {
               setDemoMatch((prev) => {
                 if (!prev) return prev;
+                if (rolledOver || (prev.currentInnings === 2 && innings.inningsNumber === 1)) {
+                  return {
+                    ...prev,
+                    currentInnings: innings.inningsNumber,
+                    innings: [innings],
+                  };
+                }
                 const updatedInnings = prev.innings.some(
                   (i) => i.inningsNumber === innings.inningsNumber,
                 )
@@ -348,12 +395,35 @@ export function App() {
     (i) => i.inningsNumber === demoMatch.currentInnings,
   );
 
+  if (viewMode === "landing") {
+    return (
+      <LandingPage
+        demoMatch={demoMatch}
+        recentBalls={recentBalls}
+        apiStatus={apiStatus}
+        errorMessage={errorMessage}
+        isOffline={isOffline || showingOfflineCache}
+        onEnterMatchCentre={(section = "live") => {
+          setActiveSection(section);
+          setViewMode("match");
+          pushViewHistory("match");
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }}
+        onRetryConnection={() => setCheckNonce((n) => n + 1)}
+      />
+    );
+  }
+
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="flex min-h-screen flex-col bg-[#f7f5ef] text-[#070e1b]">
       <Header
         activeSection={activeSection}
         onSelectSection={setActiveSection}
         apiStatus={apiStatus}
+        onGoHome={() => {
+          setViewMode("landing");
+          pushViewHistory("landing");
+        }}
       />
 
       <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6">
@@ -386,10 +456,10 @@ export function App() {
               <div
                 role="status"
                 aria-live="polite"
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2.5 text-xs text-amber-100"
+                className="flex flex-wrap items-center justify-between gap-3 border border-amber-700/30 bg-amber-50 px-4 py-2.5 text-xs text-amber-900"
               >
                 <div className="flex items-center gap-2">
-                  <WifiOff className="h-4 w-4 shrink-0 text-amber-300" />
+                  <WifiOff className="h-4 w-4 shrink-0 text-amber-700" />
                   <span>
                     <strong>Offline mode:</strong> Live updates are unavailable offline. Showing last saved scorecard
                     {lastUpdatedAt ? ` (last updated ${new Date(lastUpdatedAt).toLocaleTimeString()})` : ""}.
@@ -398,7 +468,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setCheckNonce((n) => n + 1)}
-                  className="rounded-lg border border-amber-400/30 bg-amber-500/20 px-3 py-1 font-medium text-amber-100 transition hover:bg-amber-500/30"
+                  className="border border-amber-700/40 bg-white px-3 py-1 font-bold text-amber-900 transition hover:bg-amber-100"
                 >
                   Retry connection
                 </button>
@@ -408,91 +478,154 @@ export function App() {
               <div
                 role="status"
                 aria-live="polite"
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200"
+                className="flex flex-wrap items-center justify-between gap-3 border border-amber-700/30 bg-amber-50 px-4 py-2.5 text-xs text-amber-900"
               >
                 <div className="flex items-center gap-2">
-                  <WifiOff className="h-4 w-4 shrink-0 text-amber-400" />
+                  <WifiOff className="h-4 w-4 shrink-0 text-amber-700" />
                   <span>Live WebSocket disconnected. Reconnecting automatically...</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => wsManagerRef.current?.reconnectNow()}
-                  className="rounded-lg border border-amber-400/30 bg-amber-500/15 px-3 py-1 font-medium text-amber-100 transition hover:bg-amber-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                  className="border border-amber-700/40 bg-white px-3 py-1 font-bold text-amber-900 transition hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#070e1b]"
                 >
                   Reconnect now
                 </button>
               </div>
             )}
-            <section className="rounded-2xl border border-slate-800/90 bg-gradient-to-br from-slate-900/95 via-slate-900/80 to-emerald-950/30 p-4 shadow-xl sm:p-6">
-              <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-semibold text-emerald-300">
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-                    {demoMatch.status} &bull; {demoMatch.format}
+            <section
+              aria-label="Live Match Scoreboard"
+              className="border border-[#1b2942] border-t-4 border-t-[#facc15] bg-[#0a1222] shadow-lg"
+            >
+              <div className="flex flex-col justify-between gap-4 border-b border-[#1b2942] p-4 sm:p-5 lg:flex-row lg:items-center">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2.5 font-mono text-[11px] font-bold tracking-wider uppercase">
+                    <span className="inline-flex items-center gap-1.5 bg-[#facc15] px-2 py-0.5 text-[#070e1b]">
+                      {demoMatch.status}
+                    </span>
+                    <span className="text-[#facc15]">{demoMatch.format}</span>
+                    <span className="text-slate-400">
+                      {demoMatch.teamAShort} vs {demoMatch.teamBShort}
+                    </span>
                   </div>
-                  <h1 className="mt-2 text-xl font-bold tracking-tight text-white sm:text-2xl">
+                  <h1 className="font-display mt-2 text-2xl font-extrabold tracking-tight text-white uppercase sm:text-3xl">
                     {demoMatch.title}
                   </h1>
-                  <p className="mt-0.5 text-xs text-slate-400">{demoMatch.venue}</p>
+                  <p className="text-xs text-slate-400">{demoMatch.venue}</p>
                   <div className="mt-3">
                     <NotificationOptIn matchId={demoMatch.id} token={token} />
                   </div>
                 </div>
 
                 {activeInnings && (
-                  <div className="flex items-center gap-5 rounded-xl border border-slate-800 bg-slate-950/75 px-4 py-3">
-                    <div>
-                      <div className="text-xs font-medium text-slate-400">
-                        {activeInnings.battingTeam} (Inn {activeInnings.inningsNumber})
+                  <div className="grid grid-cols-3 divide-x divide-[#1b2942] border border-[#1b2942] bg-[#070e1b]">
+                    <div className="col-span-2 px-4 py-3 sm:px-5">
+                      <div className="font-mono text-[10px] font-bold tracking-wider text-[#facc15] uppercase">
+                        {activeInnings.battingTeam} &bull; Inn {activeInnings.inningsNumber}
                       </div>
-                      <div className="font-mono text-2xl font-bold text-white">
-                        {activeInnings.runs}/{activeInnings.wickets}
+                      <div className="font-display mt-0.5 text-4xl font-extrabold leading-none tabular-nums text-white sm:text-5xl">
+                        {activeInnings.runs}
+                        <span className="text-[#facc15]">/{activeInnings.wickets}</span>
                       </div>
                     </div>
-                    <div className="h-9 w-px bg-slate-800" />
-                    <div className="text-right font-mono text-xs">
-                      <div className="text-slate-200">Overs: {activeInnings.overs}</div>
-                      <div className="mt-0.5 text-emerald-300">
-                        CRR: {activeInnings.runRate.toFixed(2)}
+                    <div className="flex flex-col justify-center space-y-1 px-4 py-3 font-mono text-xs tabular-nums">
+                      <div className="text-slate-200">
+                        OV <strong className="text-white">{activeInnings.overs}</strong>
                       </div>
+                      <div className="text-[#fde047]">
+                        CRR <strong>{activeInnings.runRate.toFixed(2)}</strong>
+                      </div>
+                      {activeInnings.targetRuns !== null && (
+                        <div className="text-sky-300">
+                          TGT <strong>{activeInnings.targetRuns}</strong>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
               </div>
 
+              {recentBalls.length > 0 && (() => {
+                const latest = recentBalls[recentBalls.length - 1]!;
+                return (
+                  <div className="flex flex-wrap items-center gap-4 border-b border-[#1b2942] bg-[#070e1b] px-4 py-2.5 text-xs sm:px-5">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                        Batter
+                      </span>
+                      <span className="font-bold text-white">{latest.batterName}</span>
+                    </div>
+                    <span className="text-slate-600">|</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-[10px] font-bold tracking-wider text-slate-400 uppercase">
+                        Bowler
+                      </span>
+                      <span className="font-bold text-[#facc15]">{latest.bowlerName}</span>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {activeSection === "live" && recentBalls.length > 0 && (
-                <div className="mt-5 border-t border-slate-800/80 pt-4">
-                  <h2 className="text-xs font-semibold tracking-wide text-slate-400 uppercase">
-                    Recent Deliveries
-                  </h2>
-                  <ul className="mt-2.5 space-y-1.5">
+                <div className="p-4 sm:p-5">
+                  <div className="flex items-center justify-between">
+                    <h2 className="font-mono text-[11px] font-bold tracking-widest text-slate-400 uppercase">
+                      Ball-by-Ball Feed
+                    </h2>
+                    <span className="font-mono text-[11px] text-slate-500">Latest 8</span>
+                  </div>
+                  <ul className="mt-3 divide-y divide-[#172642] border-y border-[#172642]">
                     {recentBalls
-                      .slice(-5)
+                      .slice(-8)
                       .reverse()
-                      .map((ball) => (
-                        <li
-                          key={ball.id}
-                          className="flex items-center justify-between gap-3 rounded-lg bg-slate-950/60 px-3 py-2 text-xs"
-                        >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <span className="shrink-0 font-mono font-semibold text-emerald-300">
-                              {ball.overNumber}.{ball.ballNumber}
-                            </span>
-                            <span className="break-words text-slate-200">{ball.commentary}</span>
-                          </div>
-                          <span
-                            className={`shrink-0 rounded px-2 py-0.5 font-mono font-bold ${
-                              ball.isWicket
-                                ? "bg-rose-500/20 text-rose-300"
-                                : ball.totalRuns >= 4
-                                  ? "bg-emerald-500/20 text-emerald-300"
-                                  : "bg-slate-800 text-slate-200"
-                            }`}
-                          >
-                            {ball.isWicket ? "W" : `${ball.totalRuns}`}
-                          </span>
-                        </li>
-                      ))}
+                      .map((ball, idx, arr) => {
+                        const prev = arr[idx - 1];
+                        const showOverBreak = prev && prev.overNumber !== ball.overNumber;
+                        const badgeLabel = ball.isWicket
+                          ? "W"
+                          : ball.extraType === "WIDE"
+                            ? `${ball.totalRuns}WD`
+                            : ball.extraType === "NO_BALL"
+                              ? `${ball.totalRuns}NB`
+                              : ball.extraType === "BYE"
+                                ? `${ball.totalRuns}B`
+                                : ball.extraType === "LEG_BYE"
+                                  ? `${ball.totalRuns}LB`
+                                  : `${ball.totalRuns}`;
+
+                        const badgeStyle = ball.isWicket
+                          ? "bg-rose-500 text-white"
+                          : ball.batterRuns === 6
+                            ? "bg-[#facc15] text-[#070e1b]"
+                            : ball.batterRuns === 4
+                              ? "bg-sky-500 text-slate-950"
+                              : ball.extraType !== "NONE"
+                                ? "bg-amber-500/20 text-amber-200"
+                                : "bg-[#101d35] text-slate-200";
+
+                        return (
+                          <li key={ball.id}>
+                            {showOverBreak && (
+                              <div className="bg-[#070e1b] px-3 py-1 font-mono text-[10px] font-bold tracking-widest text-[#facc15] uppercase">
+                                End of Over {ball.overNumber + 1}
+                              </div>
+                            )}
+                            <div className="flex items-center justify-between gap-3 py-2.5 text-xs">
+                              <div className="flex min-w-0 items-center gap-3">
+                                <span className="shrink-0 font-mono font-bold tabular-nums text-[#facc15]">
+                                  {ball.overNumber}.{ball.ballNumber}
+                                </span>
+                                <span className="break-words text-slate-200">{ball.commentary}</span>
+                              </div>
+                              <span
+                                className={`shrink-0 px-2 py-0.5 font-mono text-[11px] font-extrabold tabular-nums ${badgeStyle}`}
+                              >
+                                {badgeLabel}
+                              </span>
+                            </div>
+                          </li>
+                        );
+                      })}
                   </ul>
                 </div>
               )}
@@ -570,7 +703,7 @@ export function App() {
         )}
       </main>
 
-      <footer className="border-t border-slate-900 bg-slate-950/60 py-4 text-center text-xs text-slate-500">
+      <footer className="border-t border-[#070e1b]/15 bg-[#f7f5ef] py-4 text-center font-mono text-xs text-[#070e1b]/60">
         Krikbuzz Live &bull; Native WebSocket Match Centre
       </footer>
     </div>

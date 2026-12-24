@@ -27,18 +27,135 @@ export function computeReconnectDelayMs(
   return Math.round(baseMs * jitterFactor);
 }
 
+function isFreshCycleStart(ball: BallDeliveryDto): boolean {
+  return ball.inningsNumber === 1 && ball.overNumber === 0 && ball.ballNumber <= 1;
+}
+
 /**
- * Appends a ball delivery only if its sequence has not already been processed.
+ * Detects whether an incoming delivery is a delayed/stale message from an earlier
+ * cycle or an out-of-order earlier delivery that must not reset or advance the feed.
+ */
+export function isStaleOrOutOfOrderBall(
+  prevLastBall: BallDeliveryDto,
+  incoming: BallDeliveryDto,
+): boolean {
+  if (incoming.matchId !== prevLastBall.matchId) {
+    return false;
+  }
+
+  const prevTime = Date.parse(prevLastBall.createdAt);
+  const incomingTime = Date.parse(incoming.createdAt);
+  if (Number.isFinite(prevTime) && Number.isFinite(incomingTime) && incomingTime < prevTime) {
+    return true;
+  }
+
+  // Delayed old-cycle Innings 2 delivery arriving after a new Innings 1 has begun
+  if (
+    prevLastBall.inningsNumber === 1 &&
+    prevLastBall.overNumber === 0 &&
+    incoming.inningsNumber === 2 &&
+    incoming.overNumber > 0
+  ) {
+    return true;
+  }
+
+  // Out-of-order lower sequence that is not a fresh cycle start (0.1 / seq 1)
+  if (incoming.sequence < prevLastBall.sequence && !isFreshCycleStart(incoming)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Detects whether an incoming delivery starts a new match or demo rollover cycle
+ * relative to the most recent ball in the current feed.
+ */
+export function isNewMatchCycle(
+  prevLastBall: BallDeliveryDto,
+  incoming: BallDeliveryDto,
+): boolean {
+  if (incoming.matchId !== prevLastBall.matchId) {
+    return true;
+  }
+  if (isStaleOrOutOfOrderBall(prevLastBall, incoming)) {
+    return false;
+  }
+  if (incoming.sequence < prevLastBall.sequence && isFreshCycleStart(incoming)) {
+    return true;
+  }
+  if (prevLastBall.inningsNumber === 2 && incoming.inningsNumber === 1) {
+    return true;
+  }
+  if (
+    prevLastBall.inningsNumber === 1 &&
+    incoming.inningsNumber === 1 &&
+    incoming.overNumber < prevLastBall.overNumber &&
+    isFreshCycleStart(incoming)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Computes the next WebSocket reconnect sequence cursor, resetting only on a
+ * genuine new-cycle sequence restart and ignoring stale/delayed deliveries.
+ */
+export function nextReconnectSeq(
+  prevSeq: number,
+  incoming: BallDeliveryDto,
+  prevLastBall?: BallDeliveryDto,
+): number {
+  if (prevLastBall && isStaleOrOutOfOrderBall(prevLastBall, incoming)) {
+    return prevSeq;
+  }
+  if (prevLastBall && isNewMatchCycle(prevLastBall, incoming)) {
+    return incoming.sequence;
+  }
+  if (incoming.sequence < prevSeq) {
+    return prevSeq;
+  }
+  return Math.max(prevSeq, incoming.sequence);
+}
+
+/**
+ * Appends a ball delivery only if its sequence has not already been processed
+ * within the current match cycle. Ignores stale/delayed deliveries and resets
+ * the feed when a genuine new cycle/rollover begins.
  */
 export function mergeUniqueBall(
   prev: readonly BallDeliveryDto[],
   incoming: BallDeliveryDto,
   maxItems = 18,
 ): BallDeliveryDto[] {
+  const prevLastBall = prev.length > 0 ? prev[prev.length - 1] : undefined;
+  if (prevLastBall) {
+    if (isStaleOrOutOfOrderBall(prevLastBall, incoming)) {
+      return [...prev];
+    }
+    if (isNewMatchCycle(prevLastBall, incoming)) {
+      return [incoming];
+    }
+  }
   if (prev.some((b) => b.sequence === incoming.sequence)) {
     return [...prev];
   }
   return [...prev, incoming].slice(-maxItems);
+}
+
+/**
+ * Reduces a sequence-ordered ball list to the latest match cycle (up to maxItems).
+ */
+export function extractLatestCycleBalls(
+  balls: readonly BallDeliveryDto[],
+  maxItems = 18,
+): BallDeliveryDto[] {
+  let acc: BallDeliveryDto[] = [];
+  for (const ball of balls) {
+    acc = mergeUniqueBall(acc, ball, maxItems);
+  }
+  return acc;
 }
 
 export interface MatchWsManagerOptions {

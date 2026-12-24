@@ -1,5 +1,5 @@
 import type { PublicUser } from "@krikbuzz/shared";
-import { LogIn, LogOut, UserPlus } from "lucide-react";
+import { LogIn, LogOut, ShieldCheck, UserPlus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { ApiClientError, loginUser, signupUser } from "../lib/api";
 
@@ -19,18 +19,20 @@ export function AuthBar({ user, onAuthenticated, onLogout }: AuthBarProps) {
 
   if (user) {
     return (
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 border border-[#070e1b]/15 bg-white px-4 py-2.5 text-sm">
         <div className="flex items-center gap-2.5">
-          <span className="inline-flex h-2 w-2 rounded-full bg-emerald-400" />
-          <span className="font-medium text-slate-100">{user.name}</span>
-          <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-300">
+          <div className="flex h-7 w-7 items-center justify-center bg-[#070e1b] text-[#facc15]">
+            <ShieldCheck className="h-4 w-4" />
+          </div>
+          <span className="font-bold text-[#070e1b]">{user.name}</span>
+          <span className="bg-[#facc15] px-2 py-0.5 font-mono text-[11px] font-extrabold tracking-wide text-[#070e1b] uppercase">
             {user.role}
           </span>
         </div>
         <button
           type="button"
           onClick={onLogout}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-400/50"
+          className="inline-flex items-center gap-1.5 border border-[#070e1b]/20 bg-[#f7f5ef] px-3 py-1.5 text-xs font-bold text-[#070e1b] transition hover:border-[#070e1b]"
         >
           <LogOut className="h-3.5 w-3.5" />
           Sign out
@@ -59,11 +61,11 @@ export function AuthBar({ user, onAuthenticated, onLogout }: AuthBarProps) {
   }
 
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-3">
+    <div className="border border-[#070e1b]/15 bg-white px-4 py-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-xs text-slate-300 sm:text-sm">
-          Sign in as a <span className="font-semibold text-emerald-300">FAN</span> to submit
-          over-by-over predictions.
+        <p className="text-xs text-[#070e1b]/80 sm:text-sm">
+          Sign in as a <span className="font-extrabold text-[#070e1b]">FAN</span> to predict overs,
+          join Fan Zone chat, and ask the AI match assistant.
         </p>
         <div className="flex items-center gap-2">
           <button
@@ -72,7 +74,7 @@ export function AuthBar({ user, onAuthenticated, onLogout }: AuthBarProps) {
               setError(null);
               setMode(mode === "login" ? "closed" : "login");
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 transition hover:bg-slate-700"
+            className="inline-flex items-center gap-1.5 border border-[#070e1b]/25 bg-[#f7f5ef] px-3 py-1.5 text-xs font-bold text-[#070e1b] transition hover:border-[#070e1b]"
           >
             <LogIn className="h-3.5 w-3.5" />
             Sign in
@@ -83,7 +85,7 @@ export function AuthBar({ user, onAuthenticated, onLogout }: AuthBarProps) {
               setError(null);
               setMode(mode === "signup" ? "closed" : "signup");
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400"
+            className="inline-flex items-center gap-1.5 bg-[#facc15] px-3.5 py-1.5 text-xs font-extrabold text-[#070e1b] transition hover:bg-[#fde047]"
           >
             <UserPlus className="h-3.5 w-3.5" />
             Join as Fan
@@ -92,9 +94,12 @@ export function AuthBar({ user, onAuthenticated, onLogout }: AuthBarProps) {
       </div>
 
       {mode !== "closed" && (
-        <form onSubmit={handleSubmit} className="mt-4 grid gap-3 border-t border-slate-800 pt-4 sm:grid-cols-3">
+        <form
+          onSubmit={handleSubmit}
+          className="mt-4 grid gap-3 border-t border-[#070e1b]/15 pt-4 sm:grid-cols-3"
+        >
           {mode === "signup" && (
-            <label className="flex flex-col gap-1 text-xs text-slate-300">
+            <label className="flex flex-col gap-1 text-xs font-bold text-[#070e1b]">
               Display Name
               <input
                 type="text"
@@ -102,12 +107,12 @@ export function AuthBar({ user, onAuthenticated, onLogout }: AuthBarProps) {
                 minLength={2}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Virat Fan"
-                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-400 focus:outline-none"
+                placeholder="Dhoni Fan"
+                className="border border-[#070e1b]/25 bg-[#f7f5ef] px-3 py-2 text-sm text-[#070e1b] focus:border-[#070e1b] focus:outline-none"
               />
             </label>
           )}
-          <label className="flex flex-col gap-1 text-xs text-slate-300">
+          <label className="flex flex-col gap-1 text-xs font-bold text-[#070e1b]">
             Email
             <input
               type="email"
@@ -115,10 +120,10 @@ export function AuthBar({ user, onAuthenticated, onLogout }: AuthBarProps) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="fan@example.com"
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-400 focus:outline-none"
+              className="border border-[#070e1b]/25 bg-[#f7f5ef] px-3 py-2 text-sm text-[#070e1b] focus:border-[#070e1b] focus:outline-none"
             />
           </label>
-          <label className="flex flex-col gap-1 text-xs text-slate-300">
+          <label className="flex flex-col gap-1 text-xs font-bold text-[#070e1b]">
             Password
             <input
               type="password"
@@ -127,14 +132,14 @@ export function AuthBar({ user, onAuthenticated, onLogout }: AuthBarProps) {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Min 8 characters"
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-400 focus:outline-none"
+              className="border border-[#070e1b]/25 bg-[#f7f5ef] px-3 py-2 text-sm text-[#070e1b] focus:border-[#070e1b] focus:outline-none"
             />
           </label>
-          <div className="flex items-end gap-2 sm:col-span-3">
+          <div className="flex flex-wrap items-center gap-3 sm:col-span-3">
             <button
               type="submit"
               disabled={submitting}
-              className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+              className="bg-[#070e1b] px-4 py-2 text-xs font-extrabold text-[#facc15] uppercase transition hover:bg-[#101d35] disabled:opacity-50"
             >
               {submitting
                 ? "Please wait..."
@@ -143,7 +148,7 @@ export function AuthBar({ user, onAuthenticated, onLogout }: AuthBarProps) {
                   : "Sign In"}
             </button>
             {error && (
-              <span role="alert" className="text-xs text-rose-400">
+              <span role="alert" className="text-xs font-semibold text-rose-700">
                 {error}
               </span>
             )}

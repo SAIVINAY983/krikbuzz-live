@@ -3,9 +3,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   computeReconnectDelayMs,
   createMatchWsManager,
+  extractLatestCycleBalls,
+  isNewMatchCycle,
+  isStaleOrOutOfOrderBall,
   mergeUniqueBall,
+  nextReconnectSeq,
   type ReconnectWebSocketLike,
 } from "../../web/src/lib/ws-reconnect.js";
+import {
+  buildViewUrl,
+  pushViewHistory,
+  resolveViewModeFromSearch,
+} from "../../web/src/lib/view-history.js";
 
 function makeFakeWindowAndDoc() {
   const winListeners = new Map<string, Set<() => void>>();
@@ -294,5 +303,138 @@ describe("Frontend WebSocket Reconnection Hardening", () => {
     manager.dispose();
     vi.advanceTimersByTime(60_000);
     expect(sockets[1]!.sent).toHaveLength(0);
+  });
+
+  it("isolates demo cycle rollover deliveries and resets reconnect cursor when sequence restarts", () => {
+    const inn1End = { ...makeBall(120), inningsNumber: 1, overNumber: 19, ballNumber: 6 };
+    const inn2Start = { ...makeBall(121), inningsNumber: 2, overNumber: 0, ballNumber: 1 };
+    const inn2End = { ...makeBall(240), inningsNumber: 2, overNumber: 19, ballNumber: 6 };
+
+    // Normal Innings 1 -> Innings 2 transition preserves sequence and feed
+    let list = mergeUniqueBall([inn1End], inn2Start);
+    expect(list.map((b) => b.sequence)).toEqual([120, 121]);
+    expect(nextReconnectSeq(120, inn2Start, inn1End)).toBe(121);
+
+    // Demo rollover with monotonic sequence (Innings 2 -> Innings 1) clears prior cycle balls
+    const rolloverMonotonic = { ...makeBall(241), inningsNumber: 1, overNumber: 0, ballNumber: 1 };
+    expect(isNewMatchCycle(inn2End, rolloverMonotonic)).toBe(true);
+    list = mergeUniqueBall([inn2Start, inn2End], rolloverMonotonic);
+    expect(list.map((b) => b.sequence)).toEqual([241]);
+    expect(nextReconnectSeq(240, rolloverMonotonic, inn2End)).toBe(241);
+
+    // Demo rollover where sequence resets back to 1 clears feed and resets reconnect cursor
+    const rolloverSeqReset = { ...makeBall(1), inningsNumber: 1, overNumber: 0, ballNumber: 1 };
+    expect(isNewMatchCycle(inn2End, rolloverSeqReset)).toBe(true);
+    list = mergeUniqueBall([inn2Start, inn2End], rolloverSeqReset);
+    expect(list.map((b) => b.sequence)).toEqual([1]);
+    expect(nextReconnectSeq(240, rolloverSeqReset, inn2End)).toBe(1);
+
+    // Initial load extraction keeps only the latest cycle
+    const extracted = extractLatestCycleBalls([inn1End, inn2Start, inn2End, rolloverMonotonic]);
+    expect(extracted.map((b) => b.sequence)).toEqual([241]);
+  });
+
+  it("ignores delayed old-cycle (seq 239) and out-of-order (seq 4) messages after new cycle advances to seq 5", () => {
+    const old240 = {
+      ...makeBall(240),
+      inningsNumber: 2,
+      overNumber: 19,
+      ballNumber: 6,
+      createdAt: "2026-12-24T12:00:00.000Z",
+    };
+    const new1 = {
+      ...makeBall(1),
+      inningsNumber: 1,
+      overNumber: 0,
+      ballNumber: 1,
+      createdAt: "2026-12-24T12:00:05.000Z",
+    };
+    const new5 = {
+      ...makeBall(5),
+      inningsNumber: 1,
+      overNumber: 0,
+      ballNumber: 5,
+      createdAt: "2026-12-24T12:00:20.000Z",
+    };
+    const delayedOld239 = {
+      ...makeBall(239),
+      inningsNumber: 2,
+      overNumber: 19,
+      ballNumber: 5,
+      createdAt: "2026-12-24T11:59:57.000Z",
+    };
+    const delayedOld239SameTimestamp = {
+      ...delayedOld239,
+      createdAt: new5.createdAt,
+    };
+    const outOfOrderNew4 = {
+      ...makeBall(4),
+      inningsNumber: 1,
+      overNumber: 0,
+      ballNumber: 4,
+      createdAt: "2026-12-24T12:00:16.000Z",
+    };
+
+    // 1. Old cycle reaches 240, new cycle starts at 1 and advances to 5
+    let feed = mergeUniqueBall([old240], new1);
+    let cursor = nextReconnectSeq(240, new1, old240);
+    expect(feed.map((b) => b.sequence)).toEqual([1]);
+    expect(cursor).toBe(1);
+
+    feed = mergeUniqueBall(feed, new5);
+    cursor = nextReconnectSeq(cursor, new5, new1);
+    expect(feed.map((b) => b.sequence)).toEqual([1, 5]);
+    expect(cursor).toBe(5);
+
+    // 2. Delayed old-cycle seq 239 (older timestamp OR same timestamp) must not reset feed or corrupt cursor
+    expect(isStaleOrOutOfOrderBall(new5, delayedOld239)).toBe(true);
+    expect(isNewMatchCycle(new5, delayedOld239)).toBe(false);
+    expect(mergeUniqueBall(feed, delayedOld239).map((b) => b.sequence)).toEqual([1, 5]);
+    expect(nextReconnectSeq(cursor, delayedOld239, new5)).toBe(5);
+
+    expect(isStaleOrOutOfOrderBall(new5, delayedOld239SameTimestamp)).toBe(true);
+    expect(mergeUniqueBall(feed, delayedOld239SameTimestamp).map((b) => b.sequence)).toEqual([1, 5]);
+    expect(nextReconnectSeq(cursor, delayedOld239SameTimestamp, new5)).toBe(5);
+
+    // 3. Delayed out-of-order current-cycle seq 4 must not reset feed or regress cursor
+    expect(isStaleOrOutOfOrderBall(new5, outOfOrderNew4)).toBe(true);
+    expect(isNewMatchCycle(new5, outOfOrderNew4)).toBe(false);
+    expect(mergeUniqueBall(feed, outOfOrderNew4).map((b) => b.sequence)).toEqual([1, 5]);
+    expect(nextReconnectSeq(cursor, outOfOrderNew4, new5)).toBe(5);
+  });
+
+  it("synchronizes URL search params and browser history between landing and match views", () => {
+    expect(resolveViewModeFromSearch("")).toBe("landing");
+    expect(resolveViewModeFromSearch("?view=match")).toBe("match");
+    expect(resolveViewModeFromSearch("?matchId=demo")).toBe("match");
+
+    expect(buildViewUrl("http://localhost:5173/", "match")).toBe("/?view=match");
+    expect(buildViewUrl("http://localhost:5173/?matchId=demo", "match")).toBe("/?matchId=demo");
+    expect(buildViewUrl("http://localhost:5173/?view=match", "landing")).toBe("/");
+    expect(buildViewUrl("http://localhost:5173/?matchId=demo", "landing")).toBe("/");
+
+    const pushState = vi.fn();
+    pushViewHistory(
+      "match",
+      { pushState },
+      { href: "http://localhost:5173/", pathname: "/", search: "", hash: "" },
+    );
+    expect(pushState).toHaveBeenCalledWith({ view: "match" }, "", "/?view=match");
+
+    // No duplicate pushState when already on target URL
+    pushState.mockClear();
+    pushViewHistory(
+      "match",
+      { pushState },
+      { href: "http://localhost:5173/?view=match", pathname: "/", search: "?view=match", hash: "" },
+    );
+    expect(pushState).not.toHaveBeenCalled();
+
+    pushViewHistory(
+      "landing",
+      { pushState },
+      { href: "http://localhost:5173/?view=match", pathname: "/", search: "?view=match", hash: "" },
+    );
+    expect(pushState).toHaveBeenCalledWith({ view: "landing" }, "", "/");
   });
 });

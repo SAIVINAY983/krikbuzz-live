@@ -229,41 +229,43 @@ export function AskMatchPanel({
   return (
     <section
       aria-label="Ask the Match"
-      className="rounded-2xl border border-slate-800/90 bg-slate-900/75 p-4 shadow-lg sm:p-5"
+      className="border border-[#070e1b]/15 bg-white p-4 sm:p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Sparkles className="h-5 w-5 text-emerald-400" />
-          <h2 className="text-base font-semibold text-white">Ask the Match</h2>
+          <span className="flex h-6 w-6 items-center justify-center bg-[#070e1b] text-[#facc15]">
+            <Sparkles className="h-3.5 w-3.5" />
+          </span>
+          <h2 className="text-base font-bold text-[#070e1b]">Ask the Match</h2>
         </div>
 
         {isRecording && (
           <span
             role="status"
             aria-live="polite"
-            className="inline-flex items-center gap-1.5 rounded-full border border-rose-500/40 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-medium text-rose-200"
+            className="inline-flex items-center gap-1.5 border border-rose-600/30 bg-rose-50 px-2.5 py-0.5 text-[11px] font-semibold text-rose-800"
           >
-            <span className="h-2 w-2 animate-pulse rounded-full bg-rose-400" />
+            <span className="h-2 w-2 animate-pulse rounded-full bg-rose-600" />
             Listening (en-IN)...
           </span>
         )}
       </div>
 
-      <p className="mt-1 text-xs text-slate-400">
+      <p className="mt-1 text-xs text-[#070e1b]/65">
         Ask by voice or text about live match stats, batters, boundaries, or the last over.
       </p>
 
       {isOffline && (
         <p
           role="status"
-          className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200"
+          className="mt-2 border border-amber-600/30 bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-900"
         >
           Ask the Match requires a live backend connection and is unavailable offline. No offline AI answers are generated.
         </p>
       )}
 
       {!speechSupported && (
-        <p className="mt-2 rounded-lg border border-slate-700/80 bg-slate-950/60 px-2.5 py-1.5 text-[11px] text-slate-300">
+        <p className="mt-2 border border-[#070e1b]/15 bg-[#f7f5ef] px-2.5 py-1.5 text-[11px] text-[#070e1b]/75">
           Voice input is unavailable in this browser. Text Ask the Match remains fully active below.
         </p>
       )}
@@ -279,7 +281,7 @@ export function AskMatchPanel({
               setVoiceTranscriptPreview(null);
               void submitQuestion(example);
             }}
-            className="rounded-full border border-slate-700/80 bg-slate-950/70 px-2.5 py-1 text-[11px] text-slate-300 transition hover:border-emerald-500/40 hover:text-emerald-200 disabled:cursor-not-allowed disabled:opacity-50"
+            className="border border-[#070e1b]/15 bg-[#f7f5ef] px-2.5 py-1 text-[11px] font-medium text-[#070e1b]/80 transition hover:border-[#070e1b] hover:bg-[#070e1b] hover:text-[#facc15] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {example}
           </button>
@@ -309,7 +311,7 @@ export function AskMatchPanel({
                 ? "FAN role required"
                 : "Ask about score, batters, sixes, or last over..."
           }
-          className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none disabled:opacity-50"
+          className="min-w-0 flex-1 border border-[#070e1b]/20 bg-[#f7f5ef] px-3.5 py-2.5 text-sm text-[#070e1b] placeholder:text-[#070e1b]/45 focus:border-[#070e1b] focus:bg-white focus:outline-none disabled:opacity-50"
         />
 
         <div className="flex items-center gap-2">
@@ -326,10 +328,10 @@ export function AskMatchPanel({
                   ? "Stop recording"
                   : "Ask using microphone (en-IN)"
             }
-            className={`inline-flex min-h-[42px] min-w-[42px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-sm font-medium transition focus:outline-none focus:ring-2 focus:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-45 ${
+            className={`inline-flex min-h-[42px] min-w-[42px] items-center justify-center gap-1.5 border px-3 py-2.5 text-sm font-medium transition focus:outline-none focus:ring-2 focus:ring-[#070e1b]/40 disabled:cursor-not-allowed disabled:opacity-45 ${
               isRecording
-                ? "border-rose-500/60 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30"
-                : "border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-500/50 hover:text-emerald-200"
+                ? "border-rose-600/40 bg-rose-50 text-rose-800 hover:bg-rose-100"
+                : "border-[#070e1b]/20 bg-[#f7f5ef] text-[#070e1b] hover:border-[#070e1b] hover:bg-white"
             }`}
           >
             {!speechSupported ? (
@@ -350,7 +352,7 @@ export function AskMatchPanel({
           <button
             type="submit"
             disabled={!isFanAuthenticated || question.trim().length < 3 || loading}
-            className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-45 sm:flex-initial"
+            className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-2 bg-[#facc15] px-4 py-2.5 text-sm font-bold text-[#070e1b] transition hover:bg-[#fde047] disabled:cursor-not-allowed disabled:opacity-45 sm:flex-initial"
           >
             {loading ? (
               <>
@@ -368,7 +370,7 @@ export function AskMatchPanel({
       </form>
 
       {voiceTranscriptPreview && (
-        <p className="mt-2 text-[11px] text-emerald-300/90">
+        <p className="mt-2 text-[11px] font-medium text-emerald-800">
           Recognized speech loaded into the input — edit if needed, then press Ask.
         </p>
       )}
@@ -376,7 +378,7 @@ export function AskMatchPanel({
       {voiceError && (
         <div
           role="alert"
-          className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200"
+          className="mt-3 border border-amber-600/30 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900"
         >
           {voiceError}
         </div>
@@ -385,7 +387,7 @@ export function AskMatchPanel({
       {error && (
         <div
           role="alert"
-          className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200"
+          className="mt-3 border border-rose-600/30 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-900"
         >
           {error}
         </div>
@@ -394,21 +396,21 @@ export function AskMatchPanel({
       {answer && (
         <div
           aria-live="polite"
-          className="mt-3 rounded-xl border border-emerald-500/30 bg-emerald-950/30 p-3.5 text-xs"
+          className="mt-3 border border-[#070e1b]/20 bg-[#f7f5ef] p-3.5 text-xs"
         >
           {askedQuestion && (
-            <div className="font-medium text-emerald-300">Q: {askedQuestion}</div>
+            <div className="font-bold text-[#070e1b]">Q: {askedQuestion}</div>
           )}
-          <p className="mt-1.5 text-sm leading-relaxed text-slate-100">{answer}</p>
+          <p className="mt-1.5 text-sm leading-relaxed text-[#070e1b]/90">{answer}</p>
 
-          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-emerald-500/20 pt-2.5">
+          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#070e1b]/15 pt-2.5">
             {ttsSupported ? (
               <>
                 <button
                   type="button"
                   onClick={() => handleSpeakAnswer(answer)}
                   aria-label={hasSpokenAnswer ? "Replay answer aloud" : "Read answer aloud"}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25 focus:outline-none focus:ring-2 focus:ring-emerald-400/60"
+                  className="inline-flex items-center gap-1.5 border border-[#070e1b] bg-[#070e1b] px-2.5 py-1.5 text-xs font-bold text-[#facc15] transition hover:bg-[#101d35] focus:outline-none focus:ring-2 focus:ring-[#070e1b]/40"
                 >
                   {hasSpokenAnswer && !isSpeaking ? (
                     <>
@@ -429,23 +431,23 @@ export function AskMatchPanel({
                       type="button"
                       onClick={stopSpeaking}
                       aria-label="Stop speaking"
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-xs font-medium text-rose-200 transition hover:bg-rose-500/25 focus:outline-none focus:ring-2 focus:ring-rose-400/60"
+                      className="inline-flex items-center gap-1.5 border border-rose-600/40 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-800 transition hover:bg-rose-100 focus:outline-none focus:ring-2 focus:ring-rose-500/40"
                     >
                       <Square className="h-3 w-3 fill-current" />
                       Stop Speaking
                     </button>
                     <span
                       role="status"
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-800"
                     >
-                      <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+                      <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-600" />
                       Speaking...
                     </span>
                   </>
                 )}
               </>
             ) : (
-              <span className="text-[11px] text-slate-400">
+              <span className="text-[11px] text-[#070e1b]/65">
                 Voice playback (speech synthesis) is not supported in this browser.
               </span>
             )}
