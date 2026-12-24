@@ -30,9 +30,15 @@ interface AskMatchPanelProps {
   matchId: string;
   token: string | null;
   user: PublicUser | null;
+  isOffline?: boolean;
 }
 
-export function AskMatchPanel({ matchId, token, user }: AskMatchPanelProps) {
+export function AskMatchPanel({
+  matchId,
+  token,
+  user,
+  isOffline = false,
+}: AskMatchPanelProps) {
   const [question, setQuestion] = useState("");
   const [loading, setLoading] = useState(false);
   const [answer, setAnswer] = useState<string | null>(null);
@@ -48,7 +54,7 @@ export function AskMatchPanel({ matchId, token, user }: AskMatchPanelProps) {
   const [hasSpokenAnswer, setHasSpokenAnswer] = useState(false);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const isFanAuthenticated = Boolean(token && user?.role === "FAN");
+  const isFanAuthenticated = Boolean(token && user?.role === "FAN") && !isOffline;
 
   const stopRecording = useCallback(() => {
     const rec = recognitionRef.current;
@@ -246,6 +252,15 @@ export function AskMatchPanel({ matchId, token, user }: AskMatchPanelProps) {
       <p className="mt-1 text-xs text-slate-400">
         Ask by voice or text about live match stats, batters, boundaries, or the last over.
       </p>
+
+      {isOffline && (
+        <p
+          role="status"
+          className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200"
+        >
+          Ask the Match requires a live backend connection and is unavailable offline. No offline AI answers are generated.
+        </p>
+      )}
 
       {!speechSupported && (
         <p className="mt-2 rounded-lg border border-slate-700/80 bg-slate-950/60 px-2.5 py-1.5 text-[11px] text-slate-300">

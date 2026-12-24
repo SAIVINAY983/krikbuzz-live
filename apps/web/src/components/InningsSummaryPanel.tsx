@@ -6,6 +6,8 @@ interface InningsSummaryPanelProps {
   loading: boolean;
   error: string | null;
   onRefresh: () => void;
+  isOffline?: boolean;
+  lastUpdatedAt?: number | null;
 }
 
 export function InningsSummaryPanel({
@@ -13,6 +15,8 @@ export function InningsSummaryPanel({
   loading,
   error,
   onRefresh,
+  isOffline = false,
+  lastUpdatedAt = null,
 }: InningsSummaryPanelProps) {
   return (
     <section
@@ -42,7 +46,7 @@ export function InningsSummaryPanel({
           <button
             type="button"
             onClick={onRefresh}
-            disabled={loading}
+            disabled={loading || isOffline}
             aria-label="Refresh innings summary"
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-700 disabled:opacity-50"
           >
@@ -51,6 +55,13 @@ export function InningsSummaryPanel({
           </button>
         </div>
       </div>
+
+      {isOffline && summary && summary.status !== "INSUFFICIENT_DATA" && (
+        <p className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+          Previously generated summary (cached
+          {lastUpdatedAt ? ` at ${new Date(lastUpdatedAt).toLocaleTimeString()}` : ""}). Live refresh is unavailable offline.
+        </p>
+      )}
 
       {loading && !summary ? (
         <div className="mt-4 flex items-center gap-2 text-xs text-slate-400">

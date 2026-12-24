@@ -33,6 +33,9 @@ const envSchema = z.object({
   COMMENTARY_TIMEOUT_MS: z.coerce.number().int().min(1000).default(25000),
   ASK_MATCH_TIMEOUT_MS: z.coerce.number().int().min(1000).default(25000),
   REDIS_URL: z.string().min(1).optional(),
+  VAPID_PUBLIC_KEY: z.string().optional().transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
+  VAPID_PRIVATE_KEY: z.string().optional().transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
+  VAPID_SUBJECT: z.string().min(1).default("mailto:admin@krikbuzz.local"),
   INSTANCE_ID: z.string().min(1).default(() => randomUUID()),
   ENABLE_DEMO_SIMULATOR: z
     .enum(["true", "false"])

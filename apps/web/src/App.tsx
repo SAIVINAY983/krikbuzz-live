@@ -21,6 +21,7 @@ import { FanZoneChat } from "./components/FanZoneChat";
 import { Header, type ApiStatus } from "./components/Header";
 import { InningsSummaryPanel } from "./components/InningsSummaryPanel";
 import { LeaderboardPanel } from "./components/LeaderboardPanel";
+import { NotificationOptIn } from "./components/NotificationOptIn";
 import { PredictionPanel } from "./components/PredictionPanel";
 import { EmptyState, ErrorState, LoadingState } from "./components/StateViews";
 import {
@@ -34,6 +35,12 @@ import {
   fetchMyPredictions,
 } from "./lib/api";
 import { createMatchWsManager, mergeUniqueBall, type MatchWsManager } from "./lib/ws-reconnect";
+import {
+  extractLatestCompletedCommentary,
+  loadOfflineScorecard,
+  saveOfflineScorecard,
+  type CachedAiCommentary,
+} from "./lib/offline-scorecard";
 
 const TOKEN_STORAGE_KEY = "krikbuzz_auth_token";
 const USER_STORAGE_KEY = "krikbuzz_auth_user";
@@ -63,6 +70,13 @@ export function App() {
   const [recentBalls, setRecentBalls] = useState<BallDeliveryDto[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessageDto[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== "undefined" ? !navigator.onLine : false,
+  );
+  const [showingOfflineCache, setShowingOfflineCache] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
+  const [cachedAiCommentary, setCachedAiCommentary] =
+    useState<CachedAiCommentary | null>(null);
   const wsManagerRef = useRef<MatchWsManager | null>(null);
   const [myPredictions, setMyPredictions] = useState<PredictionDto[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntryDto[]>([]);
@@ -138,16 +152,36 @@ export function App() {
             fetchChatMessages(demo.id, signal),
             fetchInningsSummary(demo.id, undefined, signal).catch(() => null),
           ]);
+          const sliced = balls.slice(-18);
+          const now = Date.now();
           lastSeqRef.current =
             balls.length > 0 ? balls[balls.length - 1]!.sequence : 0;
-          setRecentBalls(balls.slice(-18));
+          setRecentBalls(sliced);
           setLeaderboard(entries);
           setChatMessages(messages);
           setInningsSummary(summary);
+          setIsOffline(false);
+          setShowingOfflineCache(false);
+          setLastUpdatedAt(now);
+          setCachedAiCommentary(extractLatestCompletedCommentary(sliced, now));
+          saveOfflineScorecard(demo, sliced, now, undefined, { inningsSummary: summary });
         }
         setDemoMatch(demo);
       } catch (err) {
         if (signal?.aborted) return;
+        const cached = loadOfflineScorecard("demo");
+        if (cached) {
+          setDemoMatch(cached.match);
+          setRecentBalls(cached.recentBalls);
+          setInningsSummary(cached.inningsSummary ?? null);
+          setCachedAiCommentary(cached.latestAiCommentary ?? null);
+          setLastUpdatedAt(cached.updatedAt);
+          lastSeqRef.current = cached.lastSequence;
+          setShowingOfflineCache(true);
+          setIsOffline(true);
+          setApiStatus("online");
+          return;
+        }
         setApiStatus("error");
         setErrorMessage(
           err instanceof Error
@@ -158,6 +192,22 @@ export function App() {
     },
     [],
   );
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOffline(false);
+      setCheckNonce((n) => n + 1);
+    };
+    const handleOffline = () => {
+      setIsOffline(true);
+    };
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -174,7 +224,18 @@ export function App() {
   }, [demoMatch?.id, token, refreshMyPredictions]);
 
   useEffect(() => {
-    if (!demoMatch || apiStatus !== "online") return;
+    if (!demoMatch || showingOfflineCache) return;
+    const now = Date.now();
+    setLastUpdatedAt(now);
+    const latestComm = extractLatestCompletedCommentary(recentBalls, now);
+    if (latestComm) {
+      setCachedAiCommentary(latestComm);
+    }
+    saveOfflineScorecard(demoMatch, recentBalls, now, undefined, { inningsSummary });
+  }, [demoMatch, recentBalls, inningsSummary, showingOfflineCache]);
+
+  useEffect(() => {
+    if (!demoMatch || apiStatus !== "online" || showingOfflineCache) return;
     const matchId = demoMatch.id;
 
     const manager = createMatchWsManager({
@@ -266,7 +327,7 @@ export function App() {
         wsManagerRef.current = null;
       }
     };
-  }, [demoMatch?.id, apiStatus, refreshLeaderboard, refreshMyPredictions]);
+  }, [demoMatch?.id, apiStatus, showingOfflineCache, refreshLeaderboard, refreshMyPredictions]);
 
   function handleAuthenticated(newToken: string, newUser: PublicUser) {
     localStorage.setItem(TOKEN_STORAGE_KEY, newToken);
@@ -321,7 +382,29 @@ export function App() {
 
         {apiStatus === "online" && demoMatch && (
           <>
-            {!wsConnected && (
+            {(isOffline || showingOfflineCache) && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2.5 text-xs text-amber-100"
+              >
+                <div className="flex items-center gap-2">
+                  <WifiOff className="h-4 w-4 shrink-0 text-amber-300" />
+                  <span>
+                    <strong>Offline mode:</strong> Live updates are unavailable offline. Showing last saved scorecard
+                    {lastUpdatedAt ? ` (last updated ${new Date(lastUpdatedAt).toLocaleTimeString()})` : ""}.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCheckNonce((n) => n + 1)}
+                  className="rounded-lg border border-amber-400/30 bg-amber-500/20 px-3 py-1 font-medium text-amber-100 transition hover:bg-amber-500/30"
+                >
+                  Retry connection
+                </button>
+              </div>
+            )}
+            {!isOffline && !showingOfflineCache && !wsConnected && (
               <div
                 role="status"
                 aria-live="polite"
@@ -351,6 +434,9 @@ export function App() {
                     {demoMatch.title}
                   </h1>
                   <p className="mt-0.5 text-xs text-slate-400">{demoMatch.venue}</p>
+                  <div className="mt-3">
+                    <NotificationOptIn matchId={demoMatch.id} token={token} />
+                  </div>
                 </div>
 
                 {activeInnings && (
@@ -441,14 +527,26 @@ export function App() {
             {activeSection === "live" && (
               <>
                 <div className="grid gap-6 lg:grid-cols-2">
-                  <AiCommentaryPanel recentBalls={recentBalls} />
-                  <AskMatchPanel matchId={demoMatch.id} token={token} user={user} />
+                  <AiCommentaryPanel
+                    recentBalls={recentBalls}
+                    isOffline={isOffline || showingOfflineCache}
+                    cachedCommentary={cachedAiCommentary}
+                    lastUpdatedAt={lastUpdatedAt}
+                  />
+                  <AskMatchPanel
+                    matchId={demoMatch.id}
+                    token={token}
+                    user={user}
+                    isOffline={isOffline || showingOfflineCache}
+                  />
                 </div>
                 <InningsSummaryPanel
                   summary={inningsSummary}
                   loading={summaryLoading}
                   error={summaryError}
                   onRefresh={() => void refreshInningsSummary(demoMatch.id)}
+                  isOffline={isOffline || showingOfflineCache}
+                  lastUpdatedAt={lastUpdatedAt}
                 />
               </>
             )}

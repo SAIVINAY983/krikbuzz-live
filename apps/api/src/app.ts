@@ -5,6 +5,7 @@ import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
 import { authRouter } from "./routes/auth.route.js";
 import { healthRouter } from "./routes/health.route.js";
 import { matchesRouter } from "./routes/matches.route.js";
+import { pushRouter } from "./routes/push.route.js";
 
 export function createApp(): express.Express {
   const app = express();
@@ -20,6 +21,7 @@ export function createApp(): express.Express {
   app.use("/api", healthRouter);
   app.use("/api/auth", authRouter);
   app.use("/api/matches", matchesRouter);
+  app.use("/api/push", pushRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

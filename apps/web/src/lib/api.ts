@@ -12,6 +12,9 @@ import {
   type LoginInput,
   type MatchSummaryDto,
   type PredictionDto,
+  type PushPublicKeyResponse,
+  type PushSubscriptionDto,
+  type PushSubscriptionInput,
   type SignupInput,
 } from "@krikbuzz/shared";
 
@@ -200,4 +203,39 @@ export async function fetchInningsSummary(
     { method: "GET", signal },
   );
   return data.summary;
+}
+
+export async function fetchVapidPublicKey(
+  token: string,
+): Promise<PushPublicKeyResponse> {
+  return requestJson<PushPublicKeyResponse>("/api/push/vapid-public-key", {
+    method: "GET",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+export async function registerPushSubscription(
+  token: string,
+  input: PushSubscriptionInput,
+): Promise<PushSubscriptionDto> {
+  const data = await requestJson<{ subscription: PushSubscriptionDto }>(
+    "/api/push/subscribe",
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify(input),
+    },
+  );
+  return data.subscription;
+}
+
+export async function removePushSubscription(
+  token: string,
+  endpoint: string,
+): Promise<{ removed: boolean }> {
+  return requestJson<{ removed: boolean }>("/api/push/subscribe", {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ endpoint }),
+  });
 }

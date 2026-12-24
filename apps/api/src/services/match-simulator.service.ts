@@ -18,6 +18,7 @@ import {
   resolveActiveBattersFromCycleBalls,
 } from "./cricket-engine.js";
 import { scoreCompletedOver } from "./prediction.service.js";
+import { triggerAsyncWicketPush } from "./push.service.js";
 
 export const DEMO_MATCH_ID = "demo";
 
@@ -409,8 +410,9 @@ export async function recordAndBroadcastNextDelivery(
 
   // Broadcast ONLY after DB transaction commits successfully.
   matchWsHub.broadcastBall(matchId, result);
-  // Trigger AI commentary asynchronously without blocking live ball delivery.
+  // Trigger AI commentary and wicket push asynchronously without blocking live ball delivery.
   triggerAsyncBallCommentary(result.ball, result.innings);
+  triggerAsyncWicketPush(result.ball, result.innings);
   return result;
 }
 

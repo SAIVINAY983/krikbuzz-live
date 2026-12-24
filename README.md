@@ -71,7 +71,16 @@ Update `apps/api/.env` with your local PostgreSQL, Redis, JWT, and AI provider c
 | `CLOUDFLARE_MODEL` | Cloudflare model ID | `@cf/meta/llama-3.1-8b-instruct` |
 | `GEMINI_API_KEY` | Google Gemini API key | *(empty placeholder)* |
 | `GEMINI_MODEL` | Gemini model ID | `gemini-3.8-flash` |
+| `VAPID_PUBLIC_KEY` | Web Push public VAPID key | *(empty placeholder)* |
+| `VAPID_PRIVATE_KEY` | Web Push private VAPID key (never expose) | *(empty placeholder)* |
+| `VAPID_SUBJECT` | Web Push VAPID contact URI | `mailto:admin@krikbuzz.local` |
 | `ENABLE_DEMO_SIMULATOR` | Auto-start `demo` match simulator | `true` |
+
+Generate VAPID keys for Web Push notifications:
+
+```bash
+npx web-push generate-vapid-keys
+```
 
 ### 3. PostgreSQL & Redis Setup
 
@@ -140,6 +149,9 @@ npm run dev:web
 | `POST` | `/api/matches/:id/ask` | JWT (`FAN`) | Ask a match question grounded in DB stats. |
 | `GET` | `/api/matches/:id/summary?innings=1` | Public | Innings summary with 3 grounded highlights. |
 | `POST` | `/api/matches/:id/simulate` | JWT (`ADMIN`) | Trigger next simulated ball delivery. |
+| `GET` | `/api/push/vapid-public-key` | JWT | Retrieve public VAPID key and configuration status. |
+| `POST` | `/api/push/subscribe` | JWT | Register or update a device push subscription for a match. |
+| `DELETE` | `/api/push/subscribe` | JWT | Remove an existing device push subscription. |
 
 ---
 
@@ -176,6 +188,21 @@ npm run dev:web
 
 ---
 
+## Wicket Push Notifications & Offline PWA
+
+- **Wicket Push Notifications (Phase 9A)**:
+  - Uses VAPID Web Push (`web-push`) triggered asynchronously after a wicket delivery (`isWicket: true`) is committed to PostgreSQL. Non-wicket deliveries do not trigger push notifications.
+  - Supports multiple device subscriptions per authenticated user via `POST /api/push/subscribe` and `DELETE /api/push/subscribe`.
+  - Browser permission (`Notification.requestPermission()`) is requested only after an explicit click on **Enable Wicket Alerts**; if denied or unsupported, the UI explains the state and never re-prompts automatically.
+  - Clicking a wicket notification focuses or opens the match view (`/?matchId=<id>&section=live`).
+- **Offline PWA Scorecard & Cached AI (Phase 9B)**:
+  - Includes a web app manifest (`/manifest.webmanifest`), PNG icons (`192x192`, `512x512`), and a service worker (`/sw.js`) using versioned cache `krikbuzz-static-v1` so the app is installable on supported browsers.
+  - Caches the app shell and static assets only; never caches `/api/` responses, `/ws` traffic, `POST` requests, auth tokens, or private user data.
+  - Persists the latest public match scorecard, recent deliveries, previously generated AI commentary, and innings summary (with 3 highlights) locally with stale-overwrite protection.
+  - **Offline Limitations**: Offline mode displays a clear **Offline mode** banner with the last successful update timestamp and labels cached commentary/summary as *previously generated*. Live WebSocket updates are unavailable offline, and **Ask the Match** is disabled offline without generating fake AI answers. When connectivity returns, cached scorecard and AI data refresh automatically.
+
+---
+
 ## Build, Typecheck, Tests & Load Test
 
 ```bash
@@ -185,5 +212,6 @@ npm test
 node apps/api/scripts/load-test-ws.mjs
 ```
 
-- **Verified Suite**: `15/15` Vitest files (`69/69` tests) covering auth, cricket scoring, strike rotation, bowler stats, WebSocket replay/backpressure/heartbeat, frontend reconnect, Redis Pub/Sub & recovery, predictions, moderated chat, AI commentary, Ask Match, innings summary, and Voice Ask helpers.
+- **Verified Suite**: `17/17` Vitest files (`75/75` tests) covering auth, cricket scoring, strike rotation, bowler stats, WebSocket replay/backpressure/heartbeat, frontend reconnect, Redis Pub/Sub & recovery, predictions, moderated chat, AI commentary, Ask Match, innings summary, Voice Ask helpers, push notifications (mocked transport), and offline PWA caching.
+- **Push Testing & Limitations**: Automated tests in `apps/api/tests/push-notifications.test.ts` use a mocked `PushTransport` to verify single-delivery dispatch, deduplication, and `410` cleanup, while live API tests verified PostgreSQL `PushSubscription` persistence. Real browser FCM push delivery requires granting Chrome's native permission dialog in an interactive browser session.
 - **Load Test Scope**: `load-test-ws.mjs` and the integrated multi-instance test verified `50` concurrent local WebSocket clients (`maxLatencyMs <= 46 ms`, `0` missing/duplicate/out-of-order events); this validates 50-client local behavior, not 100k-user scale.

@@ -290,3 +290,30 @@ export interface InningsSummaryDto {
   topBatter: { name: string; runs: number; ballsFaced: number } | null;
   topBowler: { name: string; wickets: number; runsConceded: number } | null;
 }
+
+export const pushSubscriptionSchema = z.object({
+  matchId: z.string().trim().min(1).default("demo"),
+  endpoint: z.string().trim().url("Valid push endpoint URL is required"),
+  keys: z.object({
+    p256dh: z.string().trim().min(1, "p256dh key is required"),
+    auth: z.string().trim().min(1, "auth key is required"),
+  }),
+});
+
+export type PushSubscriptionInput = z.infer<typeof pushSubscriptionSchema>;
+
+export const pushUnsubscribeSchema = z.object({
+  endpoint: z.string().trim().url("Valid push endpoint URL is required"),
+});
+
+export interface PushPublicKeyResponse {
+  configured: boolean;
+  publicKey: string | null;
+}
+
+export interface PushSubscriptionDto {
+  id: string;
+  matchId: string;
+  endpoint: string;
+  createdAt: string;
+}

@@ -50,31 +50,34 @@ model User {
   role         UserRole      @default(FAN)
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
-  predictions  Prediction[]
-  chatMessages ChatMessage[]
+  predictions       Prediction[]
+  chatMessages      ChatMessage[]
+  pushSubscriptions PushSubscription[]
 }
 
 model Match {
-  id             String         @id @default(cuid())
-  slug           String         @unique
-  title          String
-  venue          String
-  format         String
-  status         MatchStatus    @default(UPCOMING)
-  teamAName      String
-  teamAShort     String
-  teamBName      String
-  teamBShort     String
-  totalOvers     Int            @default(20)
-  currentInnings Int            @default(1)
-  startsAt       DateTime
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
-  innings        Innings[]
-  balls          BallDelivery[]
-  predictions    Prediction[]
-  chatMessages   ChatMessage[]
-  events         MatchEvent[]
+  id                String                @id @default(cuid())
+  slug              String                @unique
+  title             String
+  venue             String
+  format            String
+  status            MatchStatus           @default(UPCOMING)
+  teamAName         String
+  teamAShort        String
+  teamBName         String
+  teamBShort        String
+  totalOvers        Int                   @default(20)
+  currentInnings    Int                   @default(1)
+  startsAt          DateTime
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+  innings           Innings[]
+  balls             BallDelivery[]
+  predictions       Prediction[]
+  chatMessages      ChatMessage[]
+  events            MatchEvent[]
+  pushSubscriptions PushSubscription[]
+  pushLogs          PushNotificationLog[]
 
   @@index([status])
 }
@@ -176,4 +179,32 @@ model MatchEvent {
 
   @@unique([matchId, sequence])
   @@index([matchId, sequence])
+}
+
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String
+  matchId   String   @default("demo")
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  match     Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([matchId])
+}
+
+model PushNotificationLog {
+  id            String   @id @default(cuid())
+  matchId       String
+  inningsNumber Int
+  sequence      Int
+  createdAt     DateTime @default(now())
+  match         Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, inningsNumber, sequence])
+  @@index([matchId])
 }

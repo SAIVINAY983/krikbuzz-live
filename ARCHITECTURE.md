@@ -4,11 +4,14 @@
 
 ```mermaid
 flowchart LR
-  Web["apps/web (React + Vite + Voice Ask)"] -->|REST /api/*| Api["apps/api (Express + Prisma)"]
+  Web["apps/web (React + PWA + Voice Ask)"] -->|REST /api/*| Api["apps/api (Express + Prisma)"]
   Web -->|WebSocket /ws + ping/pong| Ws["WebSocket Server & Hub (512KB / 1k caps)"]
+  Sw["Service Worker (/sw.js) + Offline Store"] <--> Web
   Api --> Pg[("PostgreSQL (Source of Truth)")]
   Api --> Redis[("Redis (Pub/Sub + Rate Limits)")]
   Ws <--> Redis
+  Api -->|Async Wicket Push| Push["Web Push (VAPID)"]
+  Push --> Sw
   Api --> Orch["AiProviderOrchestrator"]
   Orch -->|1. Primary| Groq["Groq (openai/gpt-oss-20b)"]
   Orch -->|2. Secondary| Cf["Cloudflare Workers AI (@cf/meta/llama-3.1-8b-instruct)"]
@@ -51,16 +54,34 @@ flowchart LR
 
 ---
 
-## 5. Database Entities & Relationships
+## 5. Wicket Push Notifications (Phase 9A)
 
-- `User` 1→N `Prediction`, 1→N `ChatMessage` (`role`: `FAN` | `ADMIN`).
-- `Match` 1→N `Innings`, 1→N `BallDelivery`, 1→N `Prediction`, 1→N `ChatMessage`, 1→N `MatchEvent`.
-- `BallDelivery`: Unique constraint `(matchId, sequence)` guarantees strictly increasing, duplicate-free sequence numbers per match. Stores `commentaryStatus`, `commentarySource`, `aiCommentary`, and `commentaryAttempts`.
-- `Prediction`: Unique constraint `(userId, matchId, inningsNumber, overNumber)` enforces one prediction per user per over even under concurrent requests.
+1. **Data Model**: `PushSubscription` stores per-device `endpoint`, `p256dh`, and `auth` linked to `User` (`userId`) and `Match` (`matchId`), supporting multiple devices per user. `PushNotificationLog` enforces uniqueness on `(matchId, inningsNumber, sequence)`.
+2. **Async Event Flow**: After `recordAndBroadcastNextDelivery` commits a delivery and broadcasts it over WebSocket, `triggerAsyncWicketPush` checks `ball.isWicket`. Non-wicket deliveries exit immediately; scoring and WebSocket delivery never wait on push providers.
+3. **Deduplication & Cleanup**: `dispatchWicketPushNotification` deduplicates using both an in-memory bounded `Set` and `PushNotificationLog` unique constraint `(matchId, inningsNumber, sequence)` so demo-match loops or retries never send duplicates. On HTTP `404` or `410` from a push provider, the expired `PushSubscription` row is deleted automatically.
 
 ---
 
-## 6. Scaling Considerations & Known Limitations
+## 6. Offline PWA & Service Worker Architecture (Phase 9B)
+
+1. **Service Worker (`/sw.js`)**: Pre-caches the app shell (`/`, `/index.html`, `/manifest.webmanifest`, `/icons/icon-192.png`, `/icons/icon-512.png`) under versioned cache `krikbuzz-static-v1`, deletes obsolete caches on `activate`, and handles `push` + `notificationclick` navigation.
+2. **Cache Safety**: `/sw.js` skips non-`GET` requests, `/api/*` endpoints, and `/ws` upgrades so authentication, mutations, and live WebSockets are never intercepted or cached.
+3. **Offline Scorecard & AI Persistence (`offline-scorecard.ts`)**: Stores only public `MatchSummaryDto`, recent `BallDeliveryDto[]`, `latestAiCommentary`, and `inningsSummary` (3 highlights) in `localStorage` — never auth tokens, passwords, or private user data.
+4. **Stale-Data Protection & Refresh**: Rejects snapshots with older `updatedAt` or lower `lastSequence`, preserves completed AI commentary/summaries across subsequent `PENDING` balls or `INSUFFICIENT_DATA` responses, disables **Ask the Match** offline, and automatically re-fetches live data when `online` fires.
+
+---
+
+## 7. Database Entities & Relationships
+
+- `User` 1→N `Prediction`, 1→N `ChatMessage`, 1→N `PushSubscription` (`role`: `FAN` | `ADMIN`).
+- `Match` 1→N `Innings`, 1→N `BallDelivery`, 1→N `Prediction`, 1→N `ChatMessage`, 1→N `MatchEvent`, 1→N `PushSubscription`, 1→N `PushNotificationLog`.
+- `BallDelivery`: Unique constraint `(matchId, sequence)` guarantees strictly increasing, duplicate-free sequence numbers per match. Stores `commentaryStatus`, `commentarySource`, `aiCommentary`, and `commentaryAttempts`.
+- `Prediction`: Unique constraint `(userId, matchId, inningsNumber, overNumber)` enforces one prediction per user per over even under concurrent requests.
+- `PushSubscription` & `PushNotificationLog`: `endpoint` unique on `PushSubscription`; `(matchId, inningsNumber, sequence)` unique on `PushNotificationLog`.
+
+---
+
+## 8. Scaling Considerations & Known Limitations
 
 - **Multi-Instance Fan-Out & Load Scope**: Tested across two live API processes via Pub/Sub and at `50` concurrent local WebSocket clients (`18.68 ms` avg, `42 ms` p95, `46 ms` max latency in the integrated test; `0` missing/duplicate/out-of-order events). This validates 50-client local concurrency, not 100k-user scale; larger deployments require horizontal scaling behind a WebSocket-aware load balancer.
 - **Redis Degradation & Recovery**: If Redis disconnects or is unavailable at startup, `match-ws-hub.ts` falls back to local in-process delivery and rate limiters fall back to per-instance memory. When Redis becomes ready, `RedisPubSubBus` restores pattern subscriptions and cross-instance delivery without restarting API instances.

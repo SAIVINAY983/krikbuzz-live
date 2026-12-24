@@ -1,11 +1,20 @@
 import type { BallDeliveryDto } from "@krikbuzz/shared";
 import { AlertCircle, Loader2, Mic } from "lucide-react";
+import type { CachedAiCommentary } from "../lib/offline-scorecard";
 
 interface AiCommentaryPanelProps {
   recentBalls: BallDeliveryDto[];
+  isOffline?: boolean;
+  cachedCommentary?: CachedAiCommentary | null;
+  lastUpdatedAt?: number | null;
 }
 
-export function AiCommentaryPanel({ recentBalls }: AiCommentaryPanelProps) {
+export function AiCommentaryPanel({
+  recentBalls,
+  isOffline = false,
+  cachedCommentary = null,
+  lastUpdatedAt = null,
+}: AiCommentaryPanelProps) {
   const latestBall = recentBalls[recentBalls.length - 1] ?? null;
   const historicalBalls = recentBalls.slice(-6, -1).reverse();
 
@@ -39,10 +48,33 @@ export function AiCommentaryPanel({ recentBalls }: AiCommentaryPanelProps) {
         )}
       </div>
 
-      {!latestBall ? (
-        <p className="mt-4 rounded-xl border border-dashed border-slate-800 bg-slate-950/50 px-4 py-6 text-center text-xs text-slate-400">
-          Waiting for the next delivery to generate AI commentary...
+      {isOffline && (
+        <p className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+          Previously generated commentary (cached
+          {lastUpdatedAt ? ` at ${new Date(lastUpdatedAt).toLocaleTimeString()}` : ""}). Live AI commentary is unavailable offline.
         </p>
+      )}
+
+      {!latestBall ? (
+        cachedCommentary ? (
+          <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/75 p-4">
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>
+                {cachedCommentary.bowlerName} to {cachedCommentary.batterName}
+              </span>
+              <span className="font-mono text-emerald-300">
+                Over {cachedCommentary.overNumber}.{cachedCommentary.ballNumber}
+              </span>
+            </div>
+            <p className="mt-2 text-sm leading-relaxed text-white">
+              {cachedCommentary.commentary}
+            </p>
+          </div>
+        ) : (
+          <p className="mt-4 rounded-xl border border-dashed border-slate-800 bg-slate-950/50 px-4 py-6 text-center text-xs text-slate-400">
+            Waiting for the next delivery to generate AI commentary...
+          </p>
+        )
       ) : (
         <div className="mt-4 space-y-3">
           <div
@@ -58,11 +90,17 @@ export function AiCommentaryPanel({ recentBalls }: AiCommentaryPanelProps) {
               </span>
             </div>
 
-            {latestBall.commentaryStatus === "PENDING" && (
+            {latestBall.commentaryStatus === "PENDING" && !isOffline && (
               <div className="mt-2.5 flex items-center gap-2 text-xs text-amber-300">
                 <Loader2 className="h-4 w-4 animate-spin" />
                 <span>Generating Gemini AI commentary...</span>
               </div>
+            )}
+
+            {latestBall.commentaryStatus === "PENDING" && isOffline && (
+              <p className="mt-2 text-sm leading-relaxed text-slate-200">
+                {cachedCommentary?.commentary ?? latestBall.commentary}
+              </p>
             )}
 
             {latestBall.commentaryStatus === "COMPLETED" && latestBall.aiCommentary && (
