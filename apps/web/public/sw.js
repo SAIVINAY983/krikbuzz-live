@@ -1,4 +1,4 @@
-const CACHE_VERSION = "krikbuzz-static-v1";
+const CACHE_VERSION = "krikbuzz-static-v2";
 const APP_SHELL_ASSETS = [
   "/",
   "/index.html",
@@ -33,8 +33,14 @@ function isCacheableStaticRequest(request) {
   if (request.method !== "GET") return false;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return false;
-  // Never intercept or cache API calls, auth endpoints, or WebSocket upgrades
-  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/ws")) {
+  // Never intercept or cache API calls, auth endpoints, WebSocket upgrades, or Vite dev modules
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/ws") ||
+    url.pathname.startsWith("/src/") ||
+    url.pathname.startsWith("/@") ||
+    url.pathname.startsWith("/node_modules/")
+  ) {
     return false;
   }
   return true;

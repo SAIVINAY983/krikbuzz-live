@@ -108,7 +108,7 @@ describe("Offline PWA Scorecard & Assets", () => {
     expect(manifest.icons.some((i) => i.sizes === "512x512")).toBe(true);
 
     const sw = fs.readFileSync(path.join(webDir, "sw.js"), "utf8");
-    expect(sw).toContain('CACHE_VERSION = "krikbuzz-static-v1"');
+    expect(sw).toContain('CACHE_VERSION = "krikbuzz-static-v2"');
     expect(sw).toContain('url.pathname.startsWith("/api/")');
     expect(sw).toContain('url.pathname.startsWith("/ws")');
     expect(sw).toContain('request.method !== "GET"');
