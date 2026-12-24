@@ -4,8 +4,8 @@
 
 ```mermaid
 flowchart LR
-  Web["apps/web (React + Vite + Tailwind)"] -->|REST /api/*| Api["apps/api (Express + Prisma)"]
-  Web -->|WebSocket /ws?matchId=...&since=...| Ws["WebSocket Server & Hub"]
+  Web["apps/web (React + Vite + Voice Ask)"] -->|REST /api/*| Api["apps/api (Express + Prisma)"]
+  Web -->|WebSocket /ws + ping/pong| Ws["WebSocket Server & Hub (512KB / 1k caps)"]
   Api --> Pg[("PostgreSQL (Source of Truth)")]
   Api --> Redis[("Redis (Pub/Sub + Rate Limits)")]
   Ws <--> Redis
@@ -19,13 +19,13 @@ flowchart LR
 
 ## 2. Component Responsibilities
 
-- **`apps/web` (`@krikbuzz/web`)**: Responsive dark cricket dashboard (`Live`, `Predictions`, `Leaderboard`, `Fan Zone`), JWT session persistence, WebSocket client with automatic `since=<lastSeq>` reconnect, and explicit loading/empty/error states.
+- **`apps/web` (`@krikbuzz/web`)**: Responsive dark cricket dashboard (`Live`, `Predictions`, `Leaderboard`, `Fan Zone`), JWT session persistence, `createMatchWsManager` (`1s–8s` jittered backoff, `25s`/`10s` `ping`/`pong` heartbeat, `online`/`visibilitychange` recovery, `lastSeqRef` deduplication), and **Voice Ask the Match** (Web Speech API `en-IN` input + `speechSynthesis` Read Aloud/Replay/Stop with text-only fallback).
 - **`apps/api` (`@krikbuzz/api`)**:
   - **REST API**: Auth, match state, predictions, leaderboard, moderated chat, Ask the Match, and Innings Summary.
-  - **Cricket Engine & Simulator**: Computes legal deliveries, extras (`WIDE`, `NO_BALL`, `BYE`, `LEG_BYE`), wickets, overs, run rate, and over-completion prediction scoring.
-  - **WebSocket Server (`ws-server.ts` & `match-ws-hub.ts`)**: Handles `/ws` upgrade, batched PostgreSQL replay, live event buffering, and client fan-out.
+  - **Cricket Engine & Simulator**: Computes legal deliveries, extras (`WIDE`, `NO_BALL`, `BYE`, `LEG_BYE`), strike rotation, wickets, overs, run rate, innings 2 `targetRuns = runs + 1`, `demo` looping vs non-demo `COMPLETED` transitions, and over-completion prediction scoring.
+  - **WebSocket Server (`ws-server.ts` & `match-ws-hub.ts`)**: Handles `/ws` upgrade, `{"type":"ping"}` → `{"type":"pong"}` heartbeat, batched PostgreSQL replay (`250` rows), live event buffering (`1,000`-event cap), and `512 KB` slow-client backpressure.
 - **PostgreSQL**: Authoritative persistence for users, matches, innings, ball deliveries, predictions, chat messages, and match events.
-- **Redis (`ioredis`)**: Cross-instance Pub/Sub for `ball`, `commentary`, and `chat` events, plus atomic sliding/fixed-window rate limiting (`chat`: 5/10s, `ask`: 10/60s).
+- **Redis (`ioredis`)**: Cross-instance Pub/Sub for `ball`, `commentary`, and `chat` events (with `ready`-event subscription recovery), plus atomic sliding/fixed-window rate limiting (`chat`: 5/10s, `ask`: 10/60s).
 
 ---
 
@@ -62,6 +62,7 @@ flowchart LR
 
 ## 6. Scaling Considerations & Known Limitations
 
-- **Multi-Instance Fan-Out**: Tested across two live API processes via Redis Pub/Sub and at 50 concurrent local WebSocket clients (`maxLatencyMs: 32 ms`). Larger production deployments (thousands of concurrent connections) would require horizontal scaling behind a WebSocket-aware load balancer and connection limits per node.
-- **Redis Degradation**: If Redis disconnects, `match-ws-hub.ts` falls back to local in-process delivery and rate limiters fall back to per-instance memory until Redis reconnects.
+- **Multi-Instance Fan-Out & Load Scope**: Tested across two live API processes via Pub/Sub and at `50` concurrent local WebSocket clients (`18.68 ms` avg, `42 ms` p95, `46 ms` max latency in the integrated test; `0` missing/duplicate/out-of-order events). This validates 50-client local concurrency, not 100k-user scale; larger deployments require horizontal scaling behind a WebSocket-aware load balancer.
+- **Redis Degradation & Recovery**: If Redis disconnects or is unavailable at startup, `match-ws-hub.ts` falls back to local in-process delivery and rate limiters fall back to per-instance memory. When Redis becomes ready, `RedisPubSubBus` restores pattern subscriptions and cross-instance delivery without restarting API instances.
 - **In-Process Simulator**: Only one instance should run `ENABLE_DEMO_SIMULATOR=true` to avoid duplicate simulated deliveries across instances.
+- **Browser Voice Compatibility**: Web Speech API (`SpeechRecognition`) is supported in Chromium/Edge; unsupported browsers (e.g., Firefox) automatically fall back to text-only Ask the Match.

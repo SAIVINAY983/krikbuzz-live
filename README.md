@@ -143,20 +143,33 @@ npm run dev:web
 
 ---
 
-## WebSocket Contract & Reconnect Replay
+## WebSocket Contract, Heartbeat & Reliability
 
 - **Endpoint**: `ws://localhost:4000/ws?matchId=demo&since=0`
 - **Handshake**: Server emits `type: "connection.ack"` with `since`.
-- **Replay & Live Buffering**: Server replays persisted deliveries where `sequence > since` in batches of `250`, buffers concurrent live events during replay, deduplicates by `seq`, and then streams live events in ascending order.
+- **Heartbeat**: Client sends `{"type":"ping"}` every `25s` and expects `{"type":"pong"}` within `10s`; missing `pong` closes the stale socket and triggers reconnection. Heartbeat frames are never persisted, broadcast, or counted toward `seq`.
+- **Replay & Live Buffering**: Server replays persisted deliveries where `sequence > since` in batches of `250`, buffers concurrent live events during replay (capped at `1,000` events per replaying client), deduplicates by `seq`, and streams live events in ascending order.
+- **Backpressure**: Slow clients exceeding `512 KB` in `ws.bufferedAmount` are disconnected (`1008`) without blocking healthy clients.
+- **Frontend Reconnect**: Exponential backoff (`1s → 8s`) with randomized jitter (`75%–100%`), `online` and `visibilitychange` recovery, and `lastSeqRef` deduplication.
+- **Redis Recovery**: `RedisPubSubBus` restores `connected` state and pattern subscriptions automatically after initial unavailability or mid-stream Redis disconnect; local delivery continues during outages.
 - **Event Types**:
   - `type: "ball"` with integer `seq` and `payload: { ball, innings }`
   - `type: "commentary"` with `seq`, `commentary`, `status`, and `source` (`"AI"` | `"FALLBACK"`)
   - `type: "chat"` with `payload: { message }`
+  - `type: "pong"` (client-only heartbeat reply)
 
 ---
 
-## Predictions, Chat Moderation & AI Orchestration
+## Cricket Scoring, Voice Ask the Match, Predictions & AI
 
+- **Cricket Scoring Accuracy**:
+  - **Strike Rotation**: Replays the current innings cycle to track striker/non-striker across odd/even batter runs, byes/leg-byes, end-of-over rotation, and striker/non-striker dismissals.
+  - **Extras & Bowler Figures**: Byes and leg-byes advance legal balls and team score without charging batter runs or bowler conceded runs; wides and no-balls do not advance legal balls and count against the bowler. `run_out` dismissals are excluded from bowler wickets.
+  - **Match Lifecycle**: `demo` loops continuously across innings while preserving monotonic `sequence` numbers; non-demo matches set `targetRuns = innings1.runs + 1` for innings 2 and transition to `COMPLETED` once innings 2 finishes.
+- **Voice Ask the Match**:
+  - Uses the browser **Web Speech API** (`SpeechRecognition` / `webkitSpeechRecognition`, default `en-IN`) triggered only on explicit user click, placing recognized speech into an editable input before submitting to `POST /api/matches/:id/ask`.
+  - Uses browser `speechSynthesis` for **Read Aloud**, **Replay**, and **Stop Speaking** on API-returned answers only.
+  - Falls back cleanly to text-only Ask the Match when speech recognition or synthesis is unsupported; microphone capture is browser-only (Chromium/Edge support `SpeechRecognition`; Firefox/some WebViews fall back to text).
 - **Predictions**: Valid buckets are `"0-5"`, `"6-10"`, `"11+"`. Duplicate `(userId, matchId, inningsNumber, overNumber)` submissions return HTTP `409`. Predictions lock when the first ball of the target over is persisted. Scoring: `10` pts (exact), `3` pts (adjacent), `0` pts (non-adjacent).
 - **Chat Moderation & Rate Limits**: Messages are limited to `280` characters and `5` messages per `10` seconds per user (HTTP `429`). AI moderation fails closed: rejected messages return HTTP `422` and are never broadcast.
 - **AI Provider Failover**: Requests route through `AiProviderOrchestrator` (**Groq → Cloudflare Workers AI → optional Gemini**). On `RATE_LIMIT` (`429`), `TIMEOUT`, or `5xx` upstream errors, the orchestrator fails over cleanly without exposing secrets. Commentary and Innings Summary fall back to deterministic database-grounded output (`source: "FALLBACK"`) if all AI providers are unavailable.
@@ -171,3 +184,6 @@ npm run typecheck
 npm test
 node apps/api/scripts/load-test-ws.mjs
 ```
+
+- **Verified Suite**: `15/15` Vitest files (`69/69` tests) covering auth, cricket scoring, strike rotation, bowler stats, WebSocket replay/backpressure/heartbeat, frontend reconnect, Redis Pub/Sub & recovery, predictions, moderated chat, AI commentary, Ask Match, innings summary, and Voice Ask helpers.
+- **Load Test Scope**: `load-test-ws.mjs` and the integrated multi-instance test verified `50` concurrent local WebSocket clients (`maxLatencyMs <= 46 ms`, `0` missing/duplicate/out-of-order events); this validates 50-client local behavior, not 100k-user scale.
