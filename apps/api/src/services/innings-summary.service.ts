@@ -103,6 +103,26 @@ export function resetInningsSummaryProvider(): void {
   activeSummaryProvider = new OrchestratedInningsSummaryProvider();
 }
 
+export function calculateBowlerConcededRuns(ball: {
+  batterRuns: number;
+  extraRuns: number;
+  extraType: string;
+}): number {
+  if (ball.extraType === "BYE" || ball.extraType === "LEG_BYE") {
+    return ball.batterRuns;
+  }
+  return ball.batterRuns + ball.extraRuns;
+}
+
+export function isBowlerWicket(ball: {
+  isWicket: boolean;
+  wicketType: string | null;
+}): boolean {
+  if (!ball.isWicket) return false;
+  const normalized = ball.wicketType?.trim().toLowerCase() ?? "";
+  return normalized !== "run_out" && normalized !== "run out";
+}
+
 export async function getInningsSummary(
   matchId: string,
   requestedInnings?: number,
@@ -146,16 +166,23 @@ export async function getInningsSummary(
     orderBy: { sequence: "asc" },
   });
 
-  // For the always-live demo match that cycles across multiple innings resets,
-  // slice from the start of the latest innings cycle (where overNumber resets to 0).
-  let cycleStartIndex = 0;
-  for (let i = allBalls.length - 1; i > 0; i--) {
-    if (allBalls[i]!.overNumber < allBalls[i - 1]!.overNumber) {
-      cycleStartIndex = i;
-      break;
+  // If the innings has just been reset (0 runs, 0 wickets, 0 legal balls),
+  // there are no deliveries in the current cycle yet.
+  let balls: typeof allBalls;
+  if (innings.legalBalls === 0 && innings.runs === 0 && innings.wickets === 0) {
+    balls = [];
+  } else {
+    // For the always-live demo match that cycles across multiple innings resets,
+    // slice from the start of the latest innings cycle (where overNumber resets to 0).
+    let cycleStartIndex = 0;
+    for (let i = allBalls.length - 1; i > 0; i--) {
+      if (allBalls[i]!.overNumber < allBalls[i - 1]!.overNumber) {
+        cycleStartIndex = i;
+        break;
+      }
     }
+    balls = allBalls.slice(cycleStartIndex);
   }
-  const balls = allBalls.slice(cycleStartIndex);
 
   if (balls.length === 0) {
     return {
@@ -203,8 +230,8 @@ export async function getInningsSummary(
       wickets: 0,
       runsConceded: 0,
     };
-    bowl.runsConceded += b.totalRuns;
-    if (b.isWicket) bowl.wickets += 1;
+    bowl.runsConceded += calculateBowlerConcededRuns(b);
+    if (isBowlerWicket(b)) bowl.wickets += 1;
     bowlerMap.set(b.bowlerName, bowl);
   }
 

@@ -15,6 +15,7 @@ import {
 import {
   applyDeliveryToInningsState,
   generateRealisticDeliveryOutcome,
+  resolveActiveBattersFromCycleBalls,
 } from "./cricket-engine.js";
 import { scoreCompletedOver } from "./prediction.service.js";
 
@@ -186,6 +187,10 @@ export async function recordAndBroadcastNextDelivery(
         throw new AppError(`Match '${matchId}' not found`, 404, "MATCH_NOT_FOUND");
       }
 
+      if (match.status === "COMPLETED" && match.id !== DEMO_MATCH_ID) {
+        throw new AppError(`Match '${matchId}' has already completed`, 409, "MATCH_COMPLETED");
+      }
+
       let activeInnings = match.innings.find(
         (inn) => inn.inningsNumber === match.currentInnings,
       );
@@ -233,7 +238,7 @@ export async function recordAndBroadcastNextDelivery(
             where: { id: match.id },
             data: { currentInnings: 2, status: "LIVE" },
           });
-        } else {
+        } else if (match.id === DEMO_MATCH_ID) {
           // Reset demo innings so the always-live demo match continues indefinitely
           // while preserving monotonically increasing BallDelivery.sequence numbers.
           await tx.innings.updateMany({
@@ -260,6 +265,12 @@ export async function recordAndBroadcastNextDelivery(
               },
             },
           });
+        } else {
+          await tx.match.update({
+            where: { id: match.id },
+            data: { status: "COMPLETED" },
+          });
+          throw new AppError(`Match '${matchId}' has already completed`, 409, "MATCH_COMPLETED");
         }
       }
 
@@ -269,10 +280,60 @@ export async function recordAndBroadcastNextDelivery(
       });
       const nextSequence = (maxSeqAgg._max.sequence ?? 0) + 1;
 
+      let cycleBalls: Array<{
+        overNumber: number;
+        batterRuns: number;
+        extraRuns: number;
+        extraType: "NONE" | "WIDE" | "NO_BALL" | "BYE" | "LEG_BYE";
+        isWicket: boolean;
+        dismissedPlayer: string | null;
+        isLegalDelivery: boolean;
+      }> = [];
+
+      if (
+        !(
+          activeInnings.legalBalls === 0 &&
+          activeInnings.runs === 0 &&
+          activeInnings.wickets === 0
+        )
+      ) {
+        const allInningsBalls = await tx.ballDelivery.findMany({
+          where: {
+            matchId: match.id,
+            inningsNumber: activeInnings.inningsNumber,
+          },
+          orderBy: { sequence: "asc" },
+          select: {
+            overNumber: true,
+            batterRuns: true,
+            extraRuns: true,
+            extraType: true,
+            isWicket: true,
+            dismissedPlayer: true,
+            isLegalDelivery: true,
+          },
+        });
+        let cycleStart = 0;
+        for (let i = allInningsBalls.length - 1; i > 0; i--) {
+          if (allInningsBalls[i]!.overNumber < allInningsBalls[i - 1]!.overNumber) {
+            cycleStart = i;
+            break;
+          }
+        }
+        cycleBalls = allInningsBalls.slice(cycleStart);
+      }
+
+      const { strikerName } = resolveActiveBattersFromCycleBalls(
+        activeInnings.battingTeam,
+        cycleBalls,
+      );
+
       const outcome = generateRealisticDeliveryOutcome(
         activeInnings.battingTeam,
         activeInnings.wickets,
         activeInnings.legalBalls,
+        Math.random,
+        strikerName,
       );
 
       const computed = applyDeliveryToInningsState(
@@ -318,6 +379,17 @@ export async function recordAndBroadcastNextDelivery(
           isCompleted: computed.isCompleted,
         },
       });
+
+      if (
+        computed.isCompleted &&
+        activeInnings.inningsNumber === 2 &&
+        match.id !== DEMO_MATCH_ID
+      ) {
+        await tx.match.update({
+          where: { id: match.id },
+          data: { status: "COMPLETED" },
+        });
+      }
 
       if (computed.isLegalDelivery && computed.legalBalls % 6 === 0) {
         await scoreCompletedOver(

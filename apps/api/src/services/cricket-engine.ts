@@ -124,17 +124,84 @@ export function applyDeliveryToInningsState(
   };
 }
 
+export function getRunsCompletedForStrikeRotation(
+  delivery: Pick<DeliveryOutcomeInput, "batterRuns" | "extraRuns" | "extraType">,
+): number {
+  if (delivery.extraType === "BYE" || delivery.extraType === "LEG_BYE") {
+    return delivery.batterRuns + delivery.extraRuns;
+  }
+  if (delivery.extraType === "WIDE") {
+    return Math.max(0, delivery.extraRuns - 1) + delivery.batterRuns;
+  }
+  // NONE and NO_BALL: batterRuns determine end-to-end crossing
+  return delivery.batterRuns;
+}
+
+export interface CycleBallStrikeInput {
+  batterRuns: number;
+  extraRuns: number;
+  extraType: ExtraType;
+  isWicket: boolean;
+  dismissedPlayer: string | null;
+  isLegalDelivery: boolean;
+}
+
+export function resolveActiveBattersFromCycleBalls(
+  battingShort: string,
+  cycleBalls: readonly CycleBallStrikeInput[],
+): { strikerName: string; nonStrikerName: string } {
+  const batters = battingShort === "IND" ? TEAM_A_BATTERS : TEAM_B_BATTERS;
+  let strikerIdx = 0;
+  let nonStrikerIdx = 1;
+  let nextIdx = 2;
+  let legalBalls = 0;
+
+  for (const ball of cycleBalls) {
+    if (ball.isWicket) {
+      const incomingIdx = Math.min(nextIdx, batters.length - 1);
+      nextIdx += 1;
+      if (ball.dismissedPlayer && ball.dismissedPlayer === batters[nonStrikerIdx]) {
+        nonStrikerIdx = incomingIdx;
+      } else {
+        strikerIdx = incomingIdx;
+      }
+    }
+
+    const runsCompleted = getRunsCompletedForStrikeRotation(ball);
+    if (runsCompleted % 2 === 1) {
+      const tmp = strikerIdx;
+      strikerIdx = nonStrikerIdx;
+      nonStrikerIdx = tmp;
+    }
+
+    if (ball.isLegalDelivery) {
+      legalBalls += 1;
+      if (legalBalls % 6 === 0) {
+        const tmp = strikerIdx;
+        strikerIdx = nonStrikerIdx;
+        nonStrikerIdx = tmp;
+      }
+    }
+  }
+
+  return {
+    strikerName: batters[strikerIdx] ?? "Batter",
+    nonStrikerName: batters[nonStrikerIdx] ?? "Non-Striker",
+  };
+}
+
 export function generateRealisticDeliveryOutcome(
   battingShort: string,
   wicketsLost: number,
   currentLegalBalls: number,
   rng: () => number = Math.random,
+  activeStrikerName?: string,
 ): DeliveryOutcomeInput {
   const batters = battingShort === "IND" ? TEAM_A_BATTERS : TEAM_B_BATTERS;
   const bowlers = battingShort === "IND" ? TEAM_B_BOWLERS : TEAM_A_BOWLERS;
 
   const batterIndex = Math.min(wicketsLost, batters.length - 1);
-  const batterName = batters[batterIndex] ?? "Batter";
+  const batterName = activeStrikerName ?? batters[batterIndex] ?? "Batter";
   const overIndex = Math.floor(currentLegalBalls / 6);
   const bowlerName = bowlers[overIndex % bowlers.length] ?? "Bowler";
 
@@ -210,7 +277,7 @@ export function generateRealisticDeliveryOutcome(
     };
   }
 
-  if (roll < 0.91) {
+  if (roll < 0.9) {
     return {
       batterRuns: 6,
       extraRuns: 0,
@@ -224,7 +291,35 @@ export function generateRealisticDeliveryOutcome(
     };
   }
 
-  if (roll < 0.95) {
+  if (roll < 0.92) {
+    return {
+      batterRuns: 0,
+      extraRuns: 1,
+      extraType: "BYE",
+      isWicket: false,
+      wicketType: null,
+      dismissedPlayer: null,
+      batterName,
+      bowlerName,
+      commentary: `${bowlerName} to ${batterName}, 1 bye. Past the keeper, quick single stolen.`,
+    };
+  }
+
+  if (roll < 0.94) {
+    return {
+      batterRuns: 0,
+      extraRuns: 1,
+      extraType: "LEG_BYE",
+      isWicket: false,
+      wicketType: null,
+      dismissedPlayer: null,
+      batterName,
+      bowlerName,
+      commentary: `${bowlerName} to ${batterName}, 1 leg bye. Off the pads into the gap.`,
+    };
+  }
+
+  if (roll < 0.96) {
     return {
       batterRuns: 0,
       extraRuns: 1,
@@ -238,7 +333,7 @@ export function generateRealisticDeliveryOutcome(
     };
   }
 
-  if (roll < 0.97) {
+  if (roll < 0.98) {
     return {
       batterRuns: 1,
       extraRuns: 1,
