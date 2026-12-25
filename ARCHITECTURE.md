@@ -1,89 +1,127 @@
 # Krikbuzz Live — Architecture
 
-## 1. High-Level Architecture
+## 1. High-Level System Architecture
 
 ```mermaid
 flowchart LR
-  Web["apps/web (React + PWA + Voice Ask)"] -->|REST /api/*| Api["apps/api (Express + Prisma)"]
-  Web -->|WebSocket /ws + ping/pong| Ws["WebSocket Server & Hub (512KB / 1k caps)"]
-  Sw["Service Worker (/sw.js) + Offline Store"] <--> Web
-  Api --> Pg[("PostgreSQL (Source of Truth)")]
-  Api --> Redis[("Redis (Pub/Sub + Rate Limits)")]
+  User["Browser / PWA Client"] -->|"HTTPS"| Web["Vercel: apps/web (React 19 + Vite)"]
+  Web -->|"REST /api/*"| Api["Render: apps/api (Express + Prisma)"]
+  Web <-->|"WebSocket /ws + ping/pong"| Ws["WebSocket Server & MatchWsHub"]
+  Sw["Service Worker (/sw.js v2) + Offline Store"] <--> Web
+  Api -->|"Prisma (Pooled + Direct)"| Neon[("Neon PostgreSQL")]
+  Api -->|"ioredis (TLS rediss://)"| Redis[("Upstash Redis (Pub/Sub + Rate Limits)")]
   Ws <--> Redis
-  Api -->|Async Wicket Push| Push["Web Push (VAPID)"]
+  Api -->|"Async Wicket Push (VAPID)"| Push["Web Push"]
   Push --> Sw
   Api --> Orch["AiProviderOrchestrator"]
-  Orch -->|1. Primary| Groq["Groq (openai/gpt-oss-20b)"]
-  Orch -->|2. Secondary| Cf["Cloudflare Workers AI (@cf/meta/llama-3.1-8b-instruct)"]
-  Orch -->|3. Optional Tertiary| Gem["Google Gemini (gemini-3.8-flash)"]
+  Orch -->|"1. Primary"| Groq["Groq (openai/gpt-oss-20b)"]
+  Orch -->|"2. Secondary"| Cf["Cloudflare Workers AI (@cf/meta/llama-3.1-8b-instruct)"]
+  Orch -->|"3. Optional Tertiary"| Gem["Google Gemini (gemini-3.8-flash)"]
 ```
 
 ---
 
-## 2. Component Responsibilities
+## 2. Monorepo Package Structure
 
-- **`apps/web` (`@krikbuzz/web`)**: Responsive dark cricket dashboard (`Live`, `Predictions`, `Leaderboard`, `Fan Zone`), JWT session persistence, `createMatchWsManager` (`1s–8s` jittered backoff, `25s`/`10s` `ping`/`pong` heartbeat, `online`/`visibilitychange` recovery, `lastSeqRef` deduplication), and **Voice Ask the Match** (Web Speech API `en-IN` input + `speechSynthesis` Read Aloud/Replay/Stop with text-only fallback).
-- **`apps/api` (`@krikbuzz/api`)**:
-  - **REST API**: Auth, match state, predictions, leaderboard, moderated chat, Ask the Match, and Innings Summary.
-  - **Cricket Engine & Simulator**: Computes legal deliveries, extras (`WIDE`, `NO_BALL`, `BYE`, `LEG_BYE`), strike rotation, wickets, overs, run rate, innings 2 `targetRuns = runs + 1`, `demo` looping vs non-demo `COMPLETED` transitions, and over-completion prediction scoring.
-  - **WebSocket Server (`ws-server.ts` & `match-ws-hub.ts`)**: Handles `/ws` upgrade, `{"type":"ping"}` → `{"type":"pong"}` heartbeat, batched PostgreSQL replay (`250` rows), live event buffering (`1,000`-event cap), and `512 KB` slow-client backpressure.
-- **PostgreSQL**: Authoritative persistence for users, matches, innings, ball deliveries, predictions, chat messages, and match events.
-- **Redis (`ioredis`)**: Cross-instance Pub/Sub for `ball`, `commentary`, and `chat` events (with `ready`-event subscription recovery), plus atomic sliding/fixed-window rate limiting (`chat`: 5/10s, `ask`: 10/60s).
+- **`apps/web` (`@krikbuzz/web`):** React 19 + Vite 6 + Tailwind CSS v4 frontend, URL/history sync (`view-history.ts`), WebSocket reconnect & rollover manager (`ws-reconnect.ts`), offline PWA (`sw.js`, `offline-scorecard.ts`), and Voice Ask (`voice.ts`).
+- **`apps/api` (`@krikbuzz/api`):** Express REST API, JWT/bcrypt auth & RBAC middleware, Prisma ORM (`prisma/schema.prisma`), cricket engine & simulator, native `ws` server & `MatchWsHub`, `RedisPubSubBus`, sliding-window rate limiters, AI provider orchestrator, and Web Push service.
+- **`packages/shared` (`@krikbuzz/shared`):** Shared TypeScript DTOs, WebSocket message types, and Zod validation schemas shared between `apps/api` and `apps/web`.
 
 ---
 
-## 3. WebSocket Event Flow & Reconnect Replay
+## 3. Database Entity Relationship Diagram (Prisma)
 
-1. Client connects to `/ws?matchId=<id>&since=<seq>`.
-2. `matchWsHub.registerReplayingClient` puts the socket in `REPLAYING` state so any concurrent live events are buffered instead of dropped or sent out of order.
-3. Server validates the match in PostgreSQL and sends `type: "connection.ack"`.
-4. Server queries `BallDelivery` in ascending `sequence` batches (`REPLAY_BATCH_SIZE = 250`) where `sequence > since`, streaming each as `type: "ball"` with integer `seq`.
-5. `matchWsHub.finishReplay(client, cursorSeq)` flushes only buffered events with `seq > cursorSeq` (preventing duplicates and replay/live races) and transitions the socket to live delivery.
-6. `commentary` and `chat` events are broadcast on separate `type: "commentary"` and `type: "chat"` envelopes without altering ball sequence numbers.
+```mermaid
+erDiagram
+  User ||--o{ Prediction : submits
+  User ||--o{ ChatMessage : sends
+  User ||--o{ PushSubscription : registers
+  Match ||--o{ Innings : has
+  Match ||--o{ BallDelivery : records
+  Match ||--o{ Prediction : receives
+  Match ||--o{ ChatMessage : hosts
+  Match ||--o{ MatchEvent : logs
+  Match ||--o{ PushSubscription : notifies
+  Match ||--o{ PushNotificationLog : deduplicates
+```
 
----
-
-## 4. AI Orchestration & Deterministic Fallbacks
-
-`AiProviderOrchestrator` (`apps/api/src/services/ai/ai-orchestrator.ts`) unifies all four AI features:
-
-1. **Chat Moderation (`moderation.service.ts`)**: Strict JSON classification (`{"allowed": boolean, "reason": string}`). **Fail-closed**: if all AI providers fail, chat submission returns HTTP `502`/`503` and the message is neither saved as approved nor broadcast.
-2. **Ball Commentary (`commentary.service.ts`)**: Asynchronous paced queue (`COMMENTARY_MIN_INTERVAL_MS`, exponential backoff on 429/503, startup recovery for `PENDING` jobs). Never blocks ball persistence or WebSocket broadcast. Falls back to `buildDeterministicFallbackCommentary` (`source: "FALLBACK"`) when AI is unavailable.
-3. **Ask the Match (`ask-match.service.ts`)**: Builds factual context scoped to the latest innings cycle from PostgreSQL (`BallDelivery` + `Innings`), refuses unsupported/unrelated questions, and returns HTTP `503` without fabricating stats when AI is unavailable.
-4. **Innings Summary (`innings-summary.service.ts`)**: Computes exact score, wickets, overs, run rate, extras, boundaries, top batter, and top bowler deterministically in TypeScript/SQL. Uses AI only to polish the 3 highlights on `COMPLETED` innings, falling back to `FALLBACK` deterministic highlights for `IN_PROGRESS` innings or AI outage.
-
----
-
-## 5. Wicket Push Notifications (Phase 9A)
-
-1. **Data Model**: `PushSubscription` stores per-device `endpoint`, `p256dh`, and `auth` linked to `User` (`userId`) and `Match` (`matchId`), supporting multiple devices per user. `PushNotificationLog` enforces uniqueness on `(matchId, inningsNumber, sequence)`.
-2. **Async Event Flow**: After `recordAndBroadcastNextDelivery` commits a delivery and broadcasts it over WebSocket, `triggerAsyncWicketPush` checks `ball.isWicket`. Non-wicket deliveries exit immediately; scoring and WebSocket delivery never wait on push providers.
-3. **Deduplication & Cleanup**: `dispatchWicketPushNotification` deduplicates using both an in-memory bounded `Set` and `PushNotificationLog` unique constraint `(matchId, inningsNumber, sequence)` so demo-match loops or retries never send duplicates. On HTTP `404` or `410` from a push provider, the expired `PushSubscription` row is deleted automatically.
+- **`User`** (`role`: `FAN` | `ADMIN`): Unique `email`, `passwordHash` (`bcrypt`).
+- **`Innings`**: Unique `(matchId, inningsNumber)`.
+- **`BallDelivery`**: Unique `(matchId, sequence)` guarantees strictly monotonic, duplicate-free sequence numbers per match, plus `commentaryStatus`, `commentarySource`, `aiCommentary`, and `commentaryAttempts`.
+- **`Prediction`**: Unique `(userId, matchId, inningsNumber, overNumber)` enforces one prediction per user per over even under concurrent submissions.
+- **`PushSubscription` & `PushNotificationLog`**: Unique `endpoint` on `PushSubscription`; unique `(matchId, inningsNumber, sequence)` on `PushNotificationLog`.
 
 ---
 
-## 6. Offline PWA & Service Worker Architecture (Phase 9B)
+## 4. Authentication & Authorization Flow
 
-1. **Service Worker (`/sw.js`)**: Pre-caches the app shell (`/`, `/index.html`, `/manifest.webmanifest`, `/icons/icon-192.png`, `/icons/icon-512.png`) under versioned cache `krikbuzz-static-v1`, deletes obsolete caches on `activate`, and handles `push` + `notificationclick` navigation.
-2. **Cache Safety**: `/sw.js` skips non-`GET` requests, `/api/*` endpoints, and `/ws` upgrades so authentication, mutations, and live WebSockets are never intercepted or cached.
-3. **Offline Scorecard & AI Persistence (`offline-scorecard.ts`)**: Stores only public `MatchSummaryDto`, recent `BallDeliveryDto[]`, `latestAiCommentary`, and `inningsSummary` (3 highlights) in `localStorage` — never auth tokens, passwords, or private user data.
-4. **Stale-Data Protection & Refresh**: Rejects snapshots with older `updatedAt` or lower `lastSequence`, preserves completed AI commentary/summaries across subsequent `PENDING` balls or `INSUFFICIENT_DATA` responses, disables **Ask the Match** offline, and automatically re-fetches live data when `online` fires.
-
----
-
-## 7. Database Entities & Relationships
-
-- `User` 1→N `Prediction`, 1→N `ChatMessage`, 1→N `PushSubscription` (`role`: `FAN` | `ADMIN`).
-- `Match` 1→N `Innings`, 1→N `BallDelivery`, 1→N `Prediction`, 1→N `ChatMessage`, 1→N `MatchEvent`, 1→N `PushSubscription`, 1→N `PushNotificationLog`.
-- `BallDelivery`: Unique constraint `(matchId, sequence)` guarantees strictly increasing, duplicate-free sequence numbers per match. Stores `commentaryStatus`, `commentarySource`, `aiCommentary`, and `commentaryAttempts`.
-- `Prediction`: Unique constraint `(userId, matchId, inningsNumber, overNumber)` enforces one prediction per user per over even under concurrent requests.
-- `PushSubscription` & `PushNotificationLog`: `endpoint` unique on `PushSubscription`; `(matchId, inningsNumber, sequence)` unique on `PushNotificationLog`.
+1. **Public Signup (`POST /api/auth/signup`):** Validates input with `signupSchema`, hashes password with `bcrypt` (`BCRYPT_SALT_ROUNDS`), and forces `role: "FAN"` server-side regardless of any client-supplied fields.
+2. **Login (`POST /api/auth/login`):** Verifies `bcrypt` hash and returns `{ token, user }` (omitting `passwordHash`).
+3. **Middleware (`auth.middleware.ts`):** `authenticateJwt` verifies `Authorization: Bearer <token>` and attaches `req.user`; `requireRole("FAN" | "ADMIN")` enforces role authorization (`401` unauthenticated, `403` wrong role).
 
 ---
 
-## 8. Scaling Considerations & Known Limitations
+## 5. WebSocket Live Delivery, Reconnect & Replay Flow
 
-- **Multi-Instance Fan-Out & Load Scope**: Tested across two live API processes via Pub/Sub and at `50` concurrent local WebSocket clients (`18.68 ms` avg, `42 ms` p95, `46 ms` max latency in the integrated test; `0` missing/duplicate/out-of-order events). This validates 50-client local concurrency, not 100k-user scale; larger deployments require horizontal scaling behind a WebSocket-aware load balancer.
-- **Redis Degradation & Recovery**: If Redis disconnects or is unavailable at startup, `match-ws-hub.ts` falls back to local in-process delivery and rate limiters fall back to per-instance memory. When Redis becomes ready, `RedisPubSubBus` restores pattern subscriptions and cross-instance delivery without restarting API instances.
-- **In-Process Simulator**: Only one instance should run `ENABLE_DEMO_SIMULATOR=true` to avoid duplicate simulated deliveries across instances.
-- **Browser Voice Compatibility**: Web Speech API (`SpeechRecognition`) is supported in Chromium/Edge; unsupported browsers (e.g., Firefox) automatically fall back to text-only Ask the Match.
+```mermaid
+sequenceDiagram
+  participant C as Client (ws-reconnect.ts)
+  participant WS as ws-server.ts
+  participant Hub as MatchWsHub
+  participant DB as PostgreSQL (Prisma)
+  participant R as Redis Pub/Sub
+
+  C->>WS: Connect /ws?matchId=demo&since=N
+  WS->>Hub: registerReplayingClient(ws, matchId, N)
+  WS->>C: connection.ack (seq: N)
+  loop Batches of 250 rows
+    WS->>DB: SELECT BallDelivery WHERE sequence > N ORDER BY sequence ASC
+    WS->>C: type: "ball", seq: k
+  end
+  Note over Hub: Concurrent live events buffered (max 1,000)
+  WS->>Hub: finishReplay(client, cursorSeq)
+  Hub->>C: Flush buffered events > cursorSeq, switch to live
+  C->>WS: {"type":"ping"} (every 25s)
+  WS->>C: {"type":"pong"} (10s timeout on client)
+  Hub-->>R: Publish RedisMatchEnvelope (ball / commentary / chat)
+```
+
+- **Backpressure:** Clients exceeding `512 KB` in `ws.bufferedAmount` are disconnected (`1008`) without blocking healthy clients.
+- **Client Resilience (`ws-reconnect.ts`):** Jittered exponential backoff (`1s–8s`), `25s`/`10s` heartbeat, `online`/`visibilitychange` recovery, `isNewMatchCycle` rollover isolation, and `isStaleOrOutOfOrderBall` rejection of delayed old-cycle/out-of-order deliveries.
+
+---
+
+## 6. Redis Pub/Sub Architecture & Fallback
+
+- **`RedisPubSubBus` (`apps/api/src/lib/redis-pubsub.ts`):** Uses dual `ioredis` clients (`pub` and `sub`) over `REDIS_URL` (`rediss://` TLS in production), subscribing to `krikbuzz:match:*` on `ready` and automatically re-subscribing on reconnect.
+- **Deduplication:** `MatchWsHub` tracks bounded `seenEventIds` (`MAX_SEEN_EVENT_IDS = 2000`) and skips events originating from the same `INSTANCE_ID` (`originInstanceId`).
+- **Graceful Local Fallback:** If `REDIS_URL` is unset or Redis disconnects, `MatchWsHub` dispatches locally in-process and `SlidingWindowRateLimiter` (`apps/api/src/utils/rate-limiter.ts`) falls back to an in-memory `Map` sliding window without crashing API instances.
+
+---
+
+## 7. Predictions, Chat Moderation & AI Grounding
+
+- **Prediction Locking & Settlement (`prediction.service.ts`):** Inside a Prisma transaction, `submitPrediction` verifies the match/innings is not completed and no delivery exists for `overNumber >= input.over`, returning `409` on locked overs or duplicate predictions. On over completion, `scoreCompletedOver` atomically updates rows where `points: null` (`10` exact, `3` adjacent, `0` miss) so double-scoring cannot occur.
+- **Chat Moderation (`chat.service.ts` & `moderation.service.ts`):** Enforces `280`-char validation and `5` messages / `10s` via `chatRateLimiter` (`429`), then classifies via `AiProviderOrchestrator`. Rejected messages return HTTP `422` and are never broadcast or saved as approved; AI failures fail closed (`502`/`503`).
+- **AI Orchestration & Fallbacks (`ai-orchestrator.ts`, `commentary.service.ts`, `ask-match.service.ts`, `innings-summary.service.ts`):**
+  - Provider chain: **Groq (`openai/gpt-oss-20b`) → Cloudflare Workers AI (`@cf/meta/llama-3.1-8b-instruct`) → optional Gemini (`gemini-3.8-flash`)**.
+  - **Commentary:** Asynchronous paced queue (`COMMENTARY_MIN_INTERVAL_MS`), startup recovery (`recoverPendingCommentaryJobs`), and deterministic `FALLBACK` text on outage.
+  - **Ask the Match:** Queries the latest innings cycle in PostgreSQL, refuses unsupported questions, and returns `503` on AI outage without fabricating stats.
+  - **Innings Summary:** Computes all statistics deterministically in SQL/TS; uses AI only to polish 3 highlights on `COMPLETED` innings, otherwise returning deterministic `FALLBACK` highlights.
+
+---
+
+## 8. Wicket Push Notifications & Offline PWA
+
+- **Wicket Push (`push.service.ts`):** After `recordAndBroadcastNextDelivery` persists a wicket (`isWicket: true`), `triggerAsyncWicketPush` sends VAPID Web Push notifications asynchronously, deduplicates via `PushNotificationLog`, and deletes `404`/`410` expired subscriptions.
+- **Offline PWA (`sw.js`, `offline-scorecard.ts`):** `/sw.js` (`krikbuzz-static-v2`) caches static app-shell assets only (never `/api/`, `/ws`, or Vite dev modules). `offline-scorecard.ts` caches public scorecard + latest completed AI commentary/summary with stale-overwrite protection and disables Ask the Match offline.
+
+---
+
+## 9. Deployment Architecture, Trade-Offs & Known Limitations
+
+- **Deployment:** Frontend on **Vercel** (`https://krikbuzz-live-livid.vercel.app`, `apps/web`), backend on **Render Free** (`https://krikbuzz-live-api-m0w2.onrender.com`, persistent Node/`ws`), **Neon PostgreSQL** (`DATABASE_URL` pooled + `DIRECT_URL` direct), and **Upstash Redis** (`rediss://`).
+- **Trade-Offs & Limitations:**
+  - **Single Render Instance:** Avoids duplicate simulator loops without a distributed leader lock (`ENABLE_DEMO_SIMULATOR=true` on 1 instance only). Cross-instance Redis Pub/Sub is verified in automated Vitest tests, not across 2 live Render nodes.
+  - **50-Client Load & Cold Replay:** Live broadcast fan-out across 50 simultaneous Render clients (`since=2320`) achieved `p95 = 524 ms` / `max = 753 ms` spread (`0` missing, `0` dups), whereas 50 simultaneous `since=0` historical replays (~1,100+ rows each) saturate the 0.1-CPU Render Free instance. WAN end-to-end latency vs. `ball.createdAt` (`p50 = 1,569 ms`) reflects cross-continent RTT and clock offset.
+  - **Browser Voice Support:** `SpeechRecognition` (`en-IN`) is browser-dependent; unsupported browsers fall back to text-only Ask the Match.
